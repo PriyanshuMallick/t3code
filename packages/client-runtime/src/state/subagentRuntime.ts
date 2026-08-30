@@ -56,6 +56,12 @@ export interface SubagentRunHandles {
   readonly sessionUrl?: string;
 }
 
+export interface SubagentTranscriptEntry {
+  readonly at: string;
+  readonly kind: "text" | "thinking" | "tool";
+  readonly text: string;
+}
+
 export interface RuntimeSubagent {
   readonly id: string;
   readonly kind: "subagent" | "workflow" | "workflow_agent";
@@ -80,6 +86,12 @@ export interface RuntimeSubagent {
   readonly phases: ReadonlyArray<SubagentWorkflowPhase>;
   readonly runHandles: SubagentRunHandles | null;
   readonly recentActivity: ReadonlyArray<SubagentActivityEntry>;
+  /** Spawn prompt, captured from task.started; a reactivation with a new
+   * prompt replaces it (same overwrite-when-present rule as fillMetadata). */
+  readonly prompt: string | null;
+  /** Full narration feed (text/thinking/tool), capped at
+   * TRANSCRIPT_MAX_ENTRIES. Survives reactivation, mirroring recentActivity. */
+  readonly transcript: ReadonlyArray<SubagentTranscriptEntry>;
   /** First retained observation, used as the roster's stable display order. */
   readonly firstSeenAt: string;
   readonly startedAt: string | null;
@@ -107,6 +119,7 @@ export function isActiveSubagentStatus(status: RuntimeSubagentStatus): boolean {
 const RECENT_ACTIVITY_LIMIT = 6;
 const SUMMARY_CHAR_LIMIT = 180;
 const ROSTER_LIMIT = 100;
+const TRANSCRIPT_MAX_ENTRIES = 200;
 
 /**
  * True when this activity's payload does NOT belong on the Agents surface.
@@ -136,6 +149,15 @@ function appendActivity(
   }
   const next = [...entries, { at, summary: boundedSummary }];
   return next.length > RECENT_ACTIVITY_LIMIT ? next.slice(-RECENT_ACTIVITY_LIMIT) : next;
+}
+
+/** Appends to the transcript ring buffer, capped at TRANSCRIPT_MAX_ENTRIES. */
+function appendTranscript(
+  entries: ReadonlyArray<SubagentTranscriptEntry>,
+  entry: SubagentTranscriptEntry,
+): ReadonlyArray<SubagentTranscriptEntry> {
+  const next = [...entries, entry];
+  return next.length > TRANSCRIPT_MAX_ENTRIES ? next.slice(-TRANSCRIPT_MAX_ENTRIES) : next;
 }
 
 function asString(value: unknown): string | undefined {
@@ -249,6 +271,8 @@ interface MutableAgent {
   phases: ReadonlyArray<SubagentWorkflowPhase>;
   runHandles: SubagentRunHandles | null;
   recentActivity: ReadonlyArray<SubagentActivityEntry>;
+  prompt: string | null;
+  transcript: ReadonlyArray<SubagentTranscriptEntry>;
   firstSeenAt: string;
   startedAt: string | null;
   completedAt: string | null;
@@ -303,6 +327,8 @@ function getOrCreate(
     phases: [],
     runHandles: null,
     recentActivity: [],
+    prompt: null,
+    transcript: [],
     firstSeenAt: at,
     startedAt: null,
     completedAt: null,
@@ -495,6 +521,30 @@ export function foldSubagentActivities(
         }
         const detail = asString(payload.detail);
         if (detail && agent.title === agent.id) agent.title = detail;
+        // Same overwrite-when-present rule as fillMetadata: a reactivation's
+        // new prompt replaces the prior run's, transcript is untouched (it
+        // survives reactivation exactly like recentActivity does).
+        const prompt = asString(payload.prompt);
+        if (prompt) agent.prompt = prompt;
+        agent.updatedAt = at;
+        break;
+      }
+      case "task.note": {
+        const taskId = asString(payload.taskId);
+        if (!taskId) break;
+        // Membership is sticky per taskId, same as the other order-robust
+        // cases: a note can arrive before task.started (start row aged out,
+        // or plain out-of-order delivery) and must still create the agent
+        // skeleton (completion can create an agent — same rule here).
+        if (!agents.has(taskId) && isBackgroundTaskActivity(payload)) break;
+        const agent = getOrCreate(agents, taskId, payload, at);
+        fillMetadata(agent, payload);
+        if (agent.activationCount === 0) agent.activationCount = 1;
+        const text = asString(payload.text);
+        if (text) {
+          const noteKind = payload.noteKind === "thinking" ? "thinking" : "text";
+          agent.transcript = appendTranscript(agent.transcript, { at, kind: noteKind, text });
+        }
         agent.updatedAt = at;
         break;
       }
@@ -529,6 +579,7 @@ export function foldSubagentActivities(
           agent.lastToolName = lastToolName;
           if (!summary) {
             agent.recentActivity = appendActivity(agent.recentActivity, at, `▸ ${lastToolName}`);
+            agent.transcript = appendTranscript(agent.transcript, { at, kind: "tool", text: lastToolName });
           }
         }
         const error = asString(payload.error);
@@ -617,6 +668,7 @@ export function foldSubagentActivities(
         if (toolName) {
           agent.lastToolName = toolName;
           agent.recentActivity = appendActivity(agent.recentActivity, at, `▸ ${toolName}`);
+          agent.transcript = appendTranscript(agent.transcript, { at, kind: "tool", text: toolName });
         }
         agent.updatedAt = at;
         break;
@@ -886,6 +938,7 @@ export function isSubagentActivityKind(kind: string): boolean {
     kind === "task.progress" ||
     kind === "task.updated" ||
     kind === "task.completed" ||
+    kind === "task.note" ||
     kind === "tool.progress"
   );
 }

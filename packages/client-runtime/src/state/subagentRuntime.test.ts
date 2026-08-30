@@ -338,6 +338,118 @@ describe("foldSubagentActivities", () => {
   });
 });
 
+describe("prompt + transcript", () => {
+  it("task.started captures the spawn prompt", () => {
+    const agents = fold([
+      activity("task.started", {
+        taskId: "task-prompt-1",
+        taskType: "local_agent",
+        prompt: "investigate flaky test",
+      }),
+    ]);
+    expect(agents[0]!.prompt).toBe("investigate flaky test");
+  });
+
+  it("task.note appends transcript entries, preserving kind and order", () => {
+    const agents = fold([
+      activity("task.started", { taskId: "task-note-1", taskType: "local_agent" }),
+      activity("task.note", {
+        taskId: "task-note-1",
+        noteKind: "text",
+        text: "thinking about approach",
+      }),
+      activity("task.note", {
+        taskId: "task-note-1",
+        noteKind: "thinking",
+        text: "considering edge cases",
+      }),
+      activity("task.note", {
+        taskId: "task-note-1",
+        text: "unknown noteKind defaults to text",
+      }),
+    ]);
+    const agent = agents[0]!;
+    expect(agent.transcript).toHaveLength(3);
+    expect(agent.transcript[0]).toMatchObject({ kind: "text", text: "thinking about approach" });
+    expect(agent.transcript[1]).toMatchObject({ kind: "thinking", text: "considering edge cases" });
+    expect(agent.transcript[2]).toMatchObject({
+      kind: "text",
+      text: "unknown noteKind defaults to text",
+    });
+  });
+
+  it("a task.note before task.started still lands (order-robust)", () => {
+    const agents = fold([
+      activity("task.note", {
+        taskId: "task-note-orphan",
+        taskType: "local_agent",
+        noteKind: "text",
+        text: "early note",
+      }),
+      activity("task.started", {
+        taskId: "task-note-orphan",
+        taskType: "local_agent",
+        title: "Recovered agent",
+      }),
+    ]);
+    expect(agents).toHaveLength(1);
+    const agent = agents[0]!;
+    expect(agent.title).toBe("Recovered agent");
+    expect(agent.transcript).toHaveLength(1);
+    expect(agent.transcript[0]!.text).toBe("early note");
+  });
+
+  it("transcript caps at 200 entries, dropping the oldest", () => {
+    const rows: OrchestrationThreadActivity[] = [
+      activity("task.started", { taskId: "task-cap", taskType: "local_agent" }),
+    ];
+    for (let i = 0; i < 210; i++) {
+      rows.push(activity("task.note", { taskId: "task-cap", noteKind: "text", text: `note-${i}` }));
+    }
+    const agent = fold(rows)[0]!;
+    expect(agent.transcript).toHaveLength(200);
+    expect(agent.transcript[0]!.text).toBe("note-10");
+    expect(agent.transcript[agent.transcript.length - 1]!.text).toBe("note-209");
+  });
+
+  it("tool activity (tool.progress and task.progress) appends a kind:'tool' transcript entry", () => {
+    const agents = fold([
+      activity("task.started", { taskId: "task-tool-1", taskType: "local_agent" }),
+      activity("tool.progress", { taskId: "task-tool-1", toolName: "Read" }),
+      activity("task.progress", { taskId: "task-tool-1", lastToolName: "Grep" }),
+    ]);
+    const agent = agents[0]!;
+    expect(agent.transcript).toHaveLength(2);
+    expect(agent.transcript[0]).toMatchObject({ kind: "tool", text: "Read" });
+    expect(agent.transcript[1]).toMatchObject({ kind: "tool", text: "Grep" });
+  });
+
+  it("reactivation replaces the prompt but leaves the transcript intact", () => {
+    const agents = fold([
+      activity("task.started", {
+        taskId: "task-prompt-2",
+        taskType: "local_agent",
+        prompt: "first prompt",
+      }),
+      activity("task.note", { taskId: "task-prompt-2", noteKind: "text", text: "run 1 narration" }),
+      activity("task.completed", { taskId: "task-prompt-2", status: "completed" }),
+      activity("task.started", {
+        taskId: "task-prompt-2",
+        taskType: "local_agent",
+        prompt: "second prompt",
+      }),
+      activity("task.updated", { taskId: "task-prompt-2", status: "running" }),
+    ]);
+    const agent = agents[0]!;
+    expect(agent.prompt).toBe("second prompt");
+    expect(agent.activationCount).toBe(2);
+    // recentActivity survives reactivation (no reset anywhere in the fold);
+    // transcript mirrors that exactly.
+    expect(agent.transcript).toHaveLength(1);
+    expect(agent.transcript[0]!.text).toBe("run 1 narration");
+  });
+});
+
 describe("deriveAgentPanelModel", () => {
   const roster = fold([
     activity("task.started", { taskId: "wf-1", taskType: "local_workflow", title: "audit" }),
