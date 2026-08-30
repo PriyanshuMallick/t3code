@@ -701,6 +701,131 @@ lifecycleLayer("CodexAdapterLive lifecycle", (it) => {
     }),
   );
 
+  it.effect("emits task.note alongside task.progress for a completed child agent_message item", () =>
+    Effect.gen(function* () {
+      const { adapter, runtime } = yield* startLifecycleRuntime();
+      // task.note is additive: the existing task.progress row must still land.
+      const eventsFiber = yield* Stream.runCollect(Stream.take(adapter.streamEvents, 2)).pipe(
+        Effect.forkChild,
+      );
+
+      yield* runtime.emit({
+        id: asEventId("evt-child-note-text"),
+        kind: "notification",
+        provider: ProviderDriverKind.make("codex"),
+        createdAt: "2026-01-01T00:00:00.000Z",
+        method: "collabAgent/item",
+        threadId: asThreadId("thread-1"),
+        turnId: asTurnId("turn-1"),
+        payload: {
+          agentThreadId: "child-1",
+          agentPath: "/root/audit",
+          itemLifecycle: "completed",
+          item: { type: "agentMessage", id: "msg_1", text: " here is what I found " },
+        },
+      });
+
+      const events = Array.from(yield* Fiber.join(eventsFiber));
+      NodeAssert.deepStrictEqual(
+        events.map((event) => event.type),
+        ["task.progress", "task.note"],
+      );
+      const note = events[1];
+      NodeAssert.equal(note?.type, "task.note");
+      if (note?.type !== "task.note") return;
+      NodeAssert.equal(note.payload.taskId, "child-1");
+      NodeAssert.equal(note.payload.noteKind, "text");
+      NodeAssert.equal(note.payload.text, "here is what I found");
+    }),
+  );
+
+  it.effect("emits task.note for a completed child reasoning item", () =>
+    Effect.gen(function* () {
+      const { adapter, runtime } = yield* startLifecycleRuntime();
+      const eventsFiber = yield* Stream.runCollect(Stream.take(adapter.streamEvents, 2)).pipe(
+        Effect.forkChild,
+      );
+
+      yield* runtime.emit({
+        id: asEventId("evt-child-note-thinking"),
+        kind: "notification",
+        provider: ProviderDriverKind.make("codex"),
+        createdAt: "2026-01-01T00:00:00.000Z",
+        method: "collabAgent/item",
+        threadId: asThreadId("thread-1"),
+        turnId: asTurnId("turn-1"),
+        payload: {
+          agentThreadId: "child-1",
+          agentPath: "/root/audit",
+          itemLifecycle: "completed",
+          item: {
+            type: "reasoning",
+            id: "reason_1",
+            summary: ["Weighing two approaches."],
+          },
+        },
+      });
+
+      const events = Array.from(yield* Fiber.join(eventsFiber));
+      NodeAssert.deepStrictEqual(
+        events.map((event) => event.type),
+        ["task.progress", "task.note"],
+      );
+      const note = events[1];
+      NodeAssert.equal(note?.type, "task.note");
+      if (note?.type !== "task.note") return;
+      NodeAssert.equal(note.payload.noteKind, "thinking");
+      NodeAssert.equal(note.payload.text, "Weighing two approaches.");
+    }),
+  );
+
+  it.effect("does not emit task.note for an in-progress (item/started) child item", () =>
+    Effect.gen(function* () {
+      const { adapter, runtime } = yield* startLifecycleRuntime();
+      // Two source events, so exactly two runtime events means the
+      // item/started notification produced no note in between.
+      const eventsFiber = yield* Stream.runCollect(Stream.take(adapter.streamEvents, 2)).pipe(
+        Effect.forkChild,
+      );
+
+      // item/started collapses onto the same "collabAgent/item" method, so
+      // this only carries a placeholder body — must not produce a note.
+      yield* runtime.emit({
+        id: asEventId("evt-child-note-in-progress"),
+        kind: "notification",
+        provider: ProviderDriverKind.make("codex"),
+        createdAt: "2026-01-01T00:00:00.000Z",
+        method: "collabAgent/item",
+        threadId: asThreadId("thread-1"),
+        turnId: asTurnId("turn-1"),
+        payload: {
+          agentThreadId: "child-1",
+          agentPath: "/root/audit",
+          itemLifecycle: "started",
+          item: { type: "agentMessage", id: "msg_1", text: "" },
+        },
+      });
+      // Follow with something that yields exactly one event, proving the
+      // in-progress item above produced none.
+      yield* runtime.emit({
+        id: asEventId("evt-child-note-followup"),
+        kind: "notification",
+        provider: ProviderDriverKind.make("codex"),
+        createdAt: "2026-01-01T00:00:00.000Z",
+        method: "collabAgent/closed",
+        threadId: asThreadId("thread-1"),
+        turnId: asTurnId("turn-1"),
+        payload: { agentThreadId: "child-1", agentPath: "/root/audit" },
+      });
+
+      const events = Array.from(yield* Fiber.join(eventsFiber));
+      NodeAssert.deepStrictEqual(
+        events.map((event) => event.type),
+        ["task.progress", "task.updated"],
+      );
+    }),
+  );
+
   it.effect("maps completed agent message items to canonical item.completed events", () =>
     Effect.gen(function* () {
       const { adapter, runtime } = yield* startLifecycleRuntime();

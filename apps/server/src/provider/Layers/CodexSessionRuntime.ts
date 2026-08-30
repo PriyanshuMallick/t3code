@@ -1662,6 +1662,10 @@ export const makeCodexSessionRuntime = (
               payload: {
                 ...childIdentity,
                 item: notification.params.item,
+                // Both cases collapse onto one synthetic method, so the
+                // adapter needs this to tell a just-created item from a
+                // finalized one (e.g. gating task.note on completed text).
+                itemLifecycle: notification.method === "item/completed" ? "completed" : "started",
               },
             });
             return true;

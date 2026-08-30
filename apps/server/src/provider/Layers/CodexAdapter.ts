@@ -40,6 +40,7 @@ import * as CodexErrors from "effect-codex-app-server/errors";
 import * as EffectCodexSchema from "effect-codex-app-server/schema";
 
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
+import { truncate } from "@t3tools/shared/String";
 import { getCodexServiceTierOptionValue } from "../../codexModelOptions.ts";
 import * as McpProviderSession from "../../mcp/McpProviderSession.ts";
 
@@ -503,6 +504,43 @@ function mapItemLifecycle(
   };
 }
 
+const TASK_NOTE_MAX_LENGTH = 8000;
+
+/** Joins a loose wire field expected to be a string array (reasoning
+ * `content`/`summary`) into one block, ignoring anything that isn't a
+ * nonempty string. */
+function joinLooseStringArray(value: unknown): string | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  const parts = value
+    .filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0)
+    .map((entry) => entry.trim());
+  return parts.length > 0 ? parts.join("\n\n") : undefined;
+}
+
+/**
+ * Narration text for a completed collab child item, keyed by the same
+ * canonical item type `mapCollabAgentEvent`'s summary already uses. Only
+ * `assistant_message` (`item.text`) and `reasoning` (`item.content`,
+ * falling back to `item.summary`) carry a note; everything else is left to
+ * the existing task.progress summary line.
+ */
+function collabItemNoteText(
+  canonical: CanonicalItemType,
+  item: Record<string, unknown>,
+): { noteKind: "text" | "thinking"; text: string } | undefined {
+  if (canonical === "assistant_message") {
+    const text = typeof item.text === "string" ? item.text.trim() : "";
+    return text.length > 0 ? { noteKind: "text", text } : undefined;
+  }
+  if (canonical === "reasoning") {
+    const text = joinLooseStringArray(item.content) ?? joinLooseStringArray(item.summary);
+    return text ? { noteKind: "thinking", text } : undefined;
+  }
+  return undefined;
+}
+
 /**
  * Maps the session runtime's synthetic `collabAgent/*` events (native
  * multi-agent v2 child-thread signals) into the shared task.* lifecycle.
@@ -729,7 +767,7 @@ function mapCollabAgentEvent(
           ? (payload.item as Record<string, unknown>)
           : undefined;
       const itemTypeRaw = typeof item?.type === "string" ? item.type : undefined;
-      if (!itemTypeRaw) {
+      if (!item || !itemTypeRaw) {
         return [];
       }
       // A loose summary from the raw item: the child stream is untyped at
@@ -741,15 +779,35 @@ function mapCollabAgentEvent(
         (typeof item?.query === "string" ? item.query : undefined);
       const canonical = toCanonicalItemType(itemTypeRaw);
       const summary = looseSummary ?? canonical.replaceAll("_", " ");
+      const progressEvent: ProviderRuntimeEvent = {
+        ...base,
+        type: "task.progress",
+        payload: {
+          taskId,
+          description: title,
+          ...linkage,
+          summary,
+        },
+      };
+      // item/started and item/completed both collapse onto this method, so
+      // only a completed body counts as narration — item/started for an
+      // agent_message/reasoning item is a placeholder, not text worth
+      // showing (and would otherwise double up with the completed note).
+      const note =
+        payload.itemLifecycle === "completed" ? collabItemNoteText(canonical, item) : undefined;
+      if (!note) {
+        return [progressEvent];
+      }
       return [
+        progressEvent,
         {
           ...base,
-          type: "task.progress",
+          type: "task.note",
           payload: {
             taskId,
-            description: title,
+            noteKind: note.noteKind,
+            text: truncate(note.text, TASK_NOTE_MAX_LENGTH),
             ...linkage,
-            summary,
           },
         },
       ];
