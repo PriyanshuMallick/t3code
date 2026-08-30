@@ -7,6 +7,8 @@ import {
   type ProviderSession,
   RuntimeItemId,
   RuntimeRequestId,
+  RuntimeTaskId,
+  type TaskNoteKind,
   ThreadId,
   type ToolLifecycleItemType,
   TurnId,
@@ -334,6 +336,10 @@ interface OpenCodeSessionContext {
   readonly partById: Map<string, Part>;
   readonly emittedTextByPartId: Map<string, string>;
   readonly completedAssistantPartIds: Set<string>;
+  /** Dedupes task.note emission for completed child-session text/reasoning
+   * parts (see emitChildTaskNote) — separate from completedAssistantPartIds,
+   * which only tracks the parent's own "text" parts. */
+  readonly completedChildNotePartIds: Set<string>;
   readonly turns: Array<OpenCodeTurnSnapshot>;
   activeTurnId: TurnId | undefined;
   activeAgent: string | undefined;
@@ -530,6 +536,20 @@ function normalizeQuestionRequest(request: QuestionRequest): ReadonlyArray<UserI
 
 function resolveTextStreamKind(part: Part | undefined): "assistant_text" | "reasoning_text" {
   return part?.type === "reasoning" ? "reasoning_text" : "assistant_text";
+}
+
+/** Wire cap for task.note text (matches ClaudeAdapter's TASK_NOTE_TEXT_MAX) —
+ * keeps a chatty subagent from ballooning a single activity row. */
+const TASK_NOTE_TEXT_MAX = 8000;
+
+function cappedNoteText(text: string): string | undefined {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) {
+    return undefined;
+  }
+  return trimmed.length > TASK_NOTE_TEXT_MAX
+    ? trimmed.slice(0, TASK_NOTE_TEXT_MAX).trimEnd()
+    : trimmed;
 }
 
 function textFromPart(part: Part): string | undefined {
@@ -1476,6 +1496,55 @@ export function makeOpenCodeAdapter(
       }
     });
 
+    /**
+     * Turns one completed child-session narration part (assistant text or
+     * reasoning) into an append-only task.note row for the Agents panel.
+     * Streaming deltas from child sessions never reach here — only a
+     * finished part does, using the same `time?.end !== undefined` signal
+     * emitAssistantTextDelta already trusts for the parent's own text parts
+     * — so a chatty subagent costs one event per block, not one per token.
+     *
+     * OpenCode has no native task/agent registry the way Claude's Task tool
+     * does (no task.started-equivalent exists in this adapter), so the child
+     * session id itself doubles as the taskId: each tracked child session is
+     * its own row on the Agents panel, created on first note.
+     */
+    const emitChildTaskNote = Effect.fn("emitChildTaskNote")(function* (
+      context: OpenCodeSessionContext,
+      childSessionId: string,
+      part: Part,
+      turnId: TurnId | undefined,
+      raw: unknown,
+    ) {
+      if (part.type !== "text" && part.type !== "reasoning") {
+        return;
+      }
+      if (part.time?.end === undefined || context.completedChildNotePartIds.has(part.id)) {
+        return;
+      }
+      context.completedChildNotePartIds.add(part.id);
+      const text = cappedNoteText(part.text);
+      if (text === undefined) {
+        return;
+      }
+      const noteKind: TaskNoteKind = part.type === "reasoning" ? "thinking" : "text";
+      yield* emit({
+        ...(yield* buildEventBase({
+          threadId: context.session.threadId,
+          turnId,
+          itemId: part.id,
+          createdAt: isoFromEpochMs(part.time.end),
+          raw,
+        })),
+        type: "task.note",
+        payload: {
+          taskId: RuntimeTaskId.make(childSessionId),
+          noteKind,
+          text,
+        },
+      });
+    });
+
     const isRelatedOpenCodeSession = Effect.fn("isRelatedOpenCodeSession")(function* (
       context: OpenCodeSessionContext,
       candidateSessionId: string,
@@ -1880,7 +1949,18 @@ export function makeOpenCodeAdapter(
         payloadSessionId !== undefined &&
         isOpenCodeChildRequestEvent(event) &&
         (context.relatedSessionIds.has(payloadSessionId) || isKnownPendingTerminalEvent);
-      if (!isParentEvent && !isChildRequestEvent) {
+      // Child narration feeds the Agents panel as task.note rows
+      // (emitChildTaskNote): message.updated carries the role bookkeeping a
+      // text/reasoning part needs, message.part.updated carries the actual
+      // completed block. Everything else from a child session — deltas,
+      // tool calls, user echoes — stays dropped exactly as before; the
+      // per-event-type checks live in the switch below.
+      const isChildNarrationEvent =
+        !isParentEvent &&
+        payloadSessionId !== undefined &&
+        context.relatedSessionIds.has(payloadSessionId) &&
+        (event.type === "message.updated" || event.type === "message.part.updated");
+      if (!isParentEvent && !isChildRequestEvent && !isChildNarrationEvent) {
         return;
       }
 
@@ -1932,26 +2012,31 @@ export function makeOpenCodeAdapter(
         }
 
         case "message.updated": {
-          const promptAdmission = context.promptAdmission;
-          if (
-            event.properties.info.role === "user" &&
-            promptAdmission?.messageId === event.properties.info.id
-          ) {
-            promptAdmission.messageObserved = true;
-            if (promptAdmission.accepted) {
-              const idle = promptAdmission.idleDuringAdmission;
-              context.awaitingBusyAfterInterruption = false;
-              context.promptAdmission = undefined;
-              if (promptAdmission.recoveryFiber) {
-                yield* Fiber.interrupt(promptAdmission.recoveryFiber);
-              }
-              if (idle) {
-                yield* scheduleIdleReconciliation(context, idle.turnId, idle.raw);
+          // Child sessions only reach here for role bookkeeping (below) —
+          // prompt-admission tracking and text-delta forwarding are parent-
+          // turn concerns and must not run against a subagent's messages.
+          if (isParentEvent) {
+            const promptAdmission = context.promptAdmission;
+            if (
+              event.properties.info.role === "user" &&
+              promptAdmission?.messageId === event.properties.info.id
+            ) {
+              promptAdmission.messageObserved = true;
+              if (promptAdmission.accepted) {
+                const idle = promptAdmission.idleDuringAdmission;
+                context.awaitingBusyAfterInterruption = false;
+                context.promptAdmission = undefined;
+                if (promptAdmission.recoveryFiber) {
+                  yield* Fiber.interrupt(promptAdmission.recoveryFiber);
+                }
+                if (idle) {
+                  yield* scheduleIdleReconciliation(context, idle.turnId, idle.raw);
+                }
               }
             }
           }
           context.messageRoleById.set(event.properties.info.id, event.properties.info.role);
-          if (event.properties.info.role === "assistant") {
+          if (isParentEvent && event.properties.info.role === "assistant") {
             for (const part of context.partById.values()) {
               if (part.messageID !== event.properties.info.id) {
                 continue;
@@ -2016,6 +2101,22 @@ export function makeOpenCodeAdapter(
           const part = event.properties.part;
           context.partById.set(part.id, part);
           const messageRole = messageRoleForPart(context, part);
+
+          // Child sessions only ever produce a task.note here (completed
+          // assistant text/reasoning) — content streaming and tool-lifecycle
+          // items below are parent-turn concerns.
+          if (!isParentEvent) {
+            if (messageRole === "assistant") {
+              yield* emitChildTaskNote(
+                context,
+                event.properties.sessionID,
+                part,
+                turnId,
+                event,
+              );
+            }
+            break;
+          }
 
           if (messageRole === "assistant") {
             yield* emitAssistantTextDelta(context, part, turnId, event);
@@ -2470,6 +2571,7 @@ export function makeOpenCodeAdapter(
           emittedTextByPartId: new Map(),
           messageRoleById: new Map(),
           completedAssistantPartIds: new Set(),
+          completedChildNotePartIds: new Set(),
           turns: [],
           activeTurnId: undefined,
           activeAgent: undefined,

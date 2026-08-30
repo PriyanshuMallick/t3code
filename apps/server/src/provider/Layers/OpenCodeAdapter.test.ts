@@ -2685,6 +2685,167 @@ it.layer(OpenCodeAdapterTestLayer)("OpenCodeAdapterLive", (it) => {
     }),
   );
 
+  it.effect(
+    "turns completed child-session text and reasoning parts into task.note rows",
+    () =>
+      Effect.gen(function* () {
+        const adapter = yield* OpenCodeAdapter;
+        const threadId = asThreadId("thread-child-narration");
+        runtimeMock.state.subscribedEvents = [
+          {
+            id: "evt-child-created",
+            type: "session.created",
+            properties: {
+              sessionID: "ses_child_narration",
+              info: {
+                id: "ses_child_narration",
+                parentID: "http://127.0.0.1:9999/session",
+                title: "Child session",
+              },
+            },
+          },
+          {
+            id: "evt-child-message",
+            type: "message.updated",
+            properties: {
+              sessionID: "ses_child_narration",
+              info: { id: "msg-child-narration", role: "assistant" },
+            },
+          },
+          {
+            id: "evt-child-reasoning-part",
+            type: "message.part.updated",
+            properties: {
+              sessionID: "ses_child_narration",
+              part: {
+                id: "part-child-reasoning",
+                sessionID: "ses_child_narration",
+                messageID: "msg-child-narration",
+                type: "reasoning",
+                text: "Weighing the two approaches",
+                time: { start: 1, end: 2 },
+              },
+              time: 2,
+            },
+          },
+          {
+            id: "evt-child-text-part",
+            type: "message.part.updated",
+            properties: {
+              sessionID: "ses_child_narration",
+              part: {
+                id: "part-child-text",
+                sessionID: "ses_child_narration",
+                messageID: "msg-child-narration",
+                type: "text",
+                text: "Picked the simpler approach",
+                time: { start: 2, end: 3 },
+              },
+              time: 3,
+            },
+          },
+        ];
+
+        const eventsFiber = yield* adapter.streamEvents.pipe(
+          Stream.filter((event) => event.threadId === threadId && event.type === "task.note"),
+          Stream.take(2),
+          Stream.runCollect,
+          Effect.forkChild,
+        );
+        yield* adapter.startSession({
+          provider: ProviderDriverKind.make("opencode"),
+          threadId,
+          runtimeMode: "full-access",
+        });
+
+        const notes = Array.from(yield* Fiber.join(eventsFiber).pipe(Effect.timeout("1 second")));
+        NodeAssert.equal(notes.length, 2);
+        for (const note of notes) {
+          NodeAssert.equal(note.type, "task.note");
+          if (note.type === "task.note") {
+            NodeAssert.equal(note.payload.taskId, "ses_child_narration");
+          }
+        }
+        const [reasoningNote, textNote] = notes;
+        if (reasoningNote?.type === "task.note") {
+          NodeAssert.equal(reasoningNote.payload.noteKind, "thinking");
+          NodeAssert.equal(reasoningNote.payload.text, "Weighing the two approaches");
+        }
+        if (textNote?.type === "task.note") {
+          NodeAssert.equal(textNote.payload.noteKind, "text");
+          NodeAssert.equal(textNote.payload.text, "Picked the simpler approach");
+        }
+
+        yield* adapter.stopSession(threadId);
+      }),
+  );
+
+  it.effect(
+    "drops narration from a session that was never related to the thread's session",
+    () =>
+      Effect.gen(function* () {
+        const adapter = yield* OpenCodeAdapter;
+        const threadId = asThreadId("thread-unmapped-child-narration");
+        runtimeMock.state.subscribedEvents = [
+          {
+            id: "evt-unmapped-part",
+            type: "message.part.updated",
+            properties: {
+              sessionID: "ses_unmapped",
+              part: {
+                id: "part-unmapped",
+                sessionID: "ses_unmapped",
+                messageID: "msg-unmapped",
+                type: "text",
+                text: "Ghost narration from an untracked session",
+                time: { start: 1, end: 2 },
+              },
+              time: 2,
+            },
+          },
+          {
+            id: "evt-marker",
+            type: "session.updated",
+            properties: {
+              info: {
+                id: "http://127.0.0.1:9999/session",
+                title: "Investigate unmapped child narration",
+              },
+            },
+          },
+        ];
+
+        // Ignore session-lifecycle noise (session.started etc.) and watch
+        // only for the two shapes this test cares about: a task.note (the
+        // bug) versus the marker title update that always follows it.
+        const firstEventFiber = yield* adapter.streamEvents.pipe(
+          Stream.filter(
+            (event) =>
+              event.threadId === threadId &&
+              (event.type === "task.note" || event.type === "thread.metadata.updated"),
+          ),
+          Stream.take(1),
+          Stream.runHead,
+          Effect.forkChild,
+        );
+        yield* adapter.startSession({
+          provider: ProviderDriverKind.make("opencode"),
+          threadId,
+          runtimeMode: "full-access",
+        });
+
+        // The unmapped session's part event produces nothing, so the first
+        // event the thread observes is the marker title update, not a
+        // task.note for the untracked session.
+        const first = Option.getOrUndefined(
+          yield* Fiber.join(firstEventFiber).pipe(Effect.timeout("1 second")),
+        );
+        NodeAssert.equal(first?.type, "thread.metadata.updated");
+
+        yield* adapter.stopSession(threadId);
+      }),
+  );
+
   it.effect("recovers pending requests from existing nested child sessions on resume", () =>
     Effect.gen(function* () {
       const adapter = yield* OpenCodeAdapter;
@@ -4694,6 +4855,12 @@ it.layer(OpenCodeAdapterTestLayer)("OpenCodeAdapterLive", (it) => {
       if (completed?.type === "item.completed") {
         NodeAssert.equal(completed.payload.detail, "A BBonus");
       }
+      // Parent-session narration keeps flowing as content.delta/item.completed,
+      // never as task.note — that shape is reserved for child-session rows.
+      NodeAssert.equal(
+        events.some((event) => event.type === "task.note"),
+        false,
+      );
     }),
   );
 
