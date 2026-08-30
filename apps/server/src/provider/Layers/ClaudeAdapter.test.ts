@@ -2244,6 +2244,354 @@ describe("ClaudeAdapterLive", () => {
     );
   });
 
+  it.effect("asks the SDK to forward subagent text", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: ProviderDriverKind.make("claudeAgent"),
+        runtimeMode: "full-access",
+      });
+
+      assert.equal(harness.getLastCreateQueryInput()?.options.forwardSubagentText, true);
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("turns subagent narration blocks into task.note events", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+
+      const notesFiber = yield* adapter.streamEvents.pipe(
+        Stream.filter((event) => event.type === "task.note"),
+        Stream.take(2),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+
+      const session = yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: ProviderDriverKind.make("claudeAgent"),
+        runtimeMode: "full-access",
+      });
+      yield* adapter.sendTurn({
+        threadId: session.threadId,
+        input: "spawn an agent",
+        attachments: [],
+      });
+
+      harness.query.emit({
+        type: "system",
+        subtype: "task_started",
+        task_id: "task-notes",
+        description: "Agent N",
+        task_type: "local_agent",
+        subagent_type: "code-reviewer",
+        tool_use_id: "toolu_agent_n",
+        uuid: "task-notes-uuid",
+        session_id: "sdk-session",
+      } as unknown as SDKMessage);
+
+      // Empty text and tool_use blocks carry no narration; only the thinking
+      // and text blocks become notes.
+      harness.query.emit({
+        type: "assistant",
+        parent_tool_use_id: "toolu_agent_n",
+        session_id: "sdk-session",
+        uuid: "subagent-narration-uuid",
+        message: {
+          model: "claude-sonnet-5[1m]",
+          content: [
+            { type: "thinking", thinking: "  Reading the schema  " },
+            { type: "text", text: "   " },
+            { type: "tool_use", id: "toolu_inner", name: "Read", input: {} },
+            { type: "text", text: "Found the bug" },
+          ],
+        },
+      } as unknown as SDKMessage);
+
+      const notes = Array.from(yield* Fiber.join(notesFiber));
+      const [thinkingNote, textNote] = notes;
+      assert.equal(thinkingNote?.type, "task.note");
+      if (thinkingNote?.type === "task.note") {
+        assert.equal(String(thinkingNote.payload.taskId), "task-notes");
+        assert.equal(thinkingNote.payload.noteKind, "thinking");
+        assert.equal(thinkingNote.payload.text, "Reading the schema");
+        assert.equal(thinkingNote.payload.title, "Agent N");
+        assert.equal(thinkingNote.payload.role, "code-reviewer");
+        assert.equal(thinkingNote.payload.toolUseId, "toolu_agent_n");
+      }
+      assert.equal(textNote?.type, "task.note");
+      if (textNote?.type === "task.note") {
+        assert.equal(String(textNote.payload.taskId), "task-notes");
+        assert.equal(textNote.payload.noteKind, "text");
+        assert.equal(textNote.payload.text, "Found the bug");
+      }
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("drops subagent narration whose parent tool use has no task", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+
+      const eventsFiber = yield* adapter.streamEvents.pipe(
+        Stream.takeUntil((event) => event.type === "turn.completed"),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+
+      const session = yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: ProviderDriverKind.make("claudeAgent"),
+        runtimeMode: "full-access",
+      });
+      yield* adapter.sendTurn({
+        threadId: session.threadId,
+        input: "spawn an agent",
+        attachments: [],
+      });
+
+      harness.query.emit({
+        type: "assistant",
+        parent_tool_use_id: "toolu_unknown",
+        session_id: "sdk-session",
+        uuid: "orphan-narration-uuid",
+        message: {
+          model: "claude-sonnet-5[1m]",
+          content: [{ type: "text", text: "Nobody owns me" }],
+        },
+      } as unknown as SDKMessage);
+      harness.query.emit({
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        errors: [],
+        session_id: "sdk-session",
+        uuid: "result-orphan-narration",
+      } as unknown as SDKMessage);
+
+      const events = Array.from(yield* Fiber.join(eventsFiber));
+      assert.equal(
+        events.some((event) => event.type === "task.note"),
+        false,
+      );
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("emits no notes for tasks that asked to skip the transcript", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+
+      const eventsFiber = yield* adapter.streamEvents.pipe(
+        Stream.takeUntil((event) => event.type === "turn.completed"),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+
+      const session = yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: ProviderDriverKind.make("claudeAgent"),
+        runtimeMode: "full-access",
+      });
+      yield* adapter.sendTurn({
+        threadId: session.threadId,
+        input: "spawn a quiet agent",
+        attachments: [],
+      });
+
+      harness.query.emit({
+        type: "system",
+        subtype: "task_started",
+        task_id: "task-quiet",
+        description: "Agent Q",
+        task_type: "local_agent",
+        tool_use_id: "toolu_agent_quiet",
+        skip_transcript: true,
+        uuid: "task-quiet-uuid",
+        session_id: "sdk-session",
+      } as unknown as SDKMessage);
+      harness.query.emit({
+        type: "assistant",
+        parent_tool_use_id: "toolu_agent_quiet",
+        session_id: "sdk-session",
+        uuid: "quiet-narration-uuid",
+        message: {
+          model: "claude-sonnet-5[1m]",
+          content: [{ type: "text", text: "Working quietly" }],
+        },
+      } as unknown as SDKMessage);
+      harness.query.emit({
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        errors: [],
+        session_id: "sdk-session",
+        uuid: "result-quiet-narration",
+      } as unknown as SDKMessage);
+
+      const events = Array.from(yield* Fiber.join(eventsFiber));
+      assert.equal(
+        events.some((event) => event.type === "task.note"),
+        false,
+      );
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("keeps subagent narration out of the parent transcript", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+
+      const eventsFiber = yield* adapter.streamEvents.pipe(
+        Stream.takeUntil((event) => event.type === "turn.completed"),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+
+      const session = yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: ProviderDriverKind.make("claudeAgent"),
+        runtimeMode: "full-access",
+      });
+      yield* adapter.sendTurn({
+        threadId: session.threadId,
+        input: "spawn an agent",
+        attachments: [],
+      });
+
+      harness.query.emit({
+        type: "system",
+        subtype: "task_started",
+        task_id: "task-quiet-timeline",
+        description: "Agent T",
+        task_type: "local_agent",
+        tool_use_id: "toolu_agent_t",
+        uuid: "task-quiet-timeline-uuid",
+        session_id: "sdk-session",
+      } as unknown as SDKMessage);
+      harness.query.emit({
+        type: "assistant",
+        parent_tool_use_id: "toolu_agent_t",
+        session_id: "sdk-session",
+        uuid: "subagent-timeline-uuid",
+        message: {
+          model: "claude-sonnet-5[1m]",
+          content: [{ type: "text", text: "Internal chatter" }],
+        },
+      } as unknown as SDKMessage);
+      harness.query.emit({
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        errors: [],
+        session_id: "sdk-session",
+        uuid: "result-quiet-timeline",
+      } as unknown as SDKMessage);
+
+      const events = Array.from(yield* Fiber.join(eventsFiber));
+      assert.equal(
+        events.some((event) => event.type === "task.note"),
+        true,
+      );
+      // No parent chat item, no synthetic turn: the narration only rides the
+      // task lane.
+      assert.equal(
+        events.some((event) => event.type === "content.delta"),
+        false,
+      );
+      assert.equal(
+        events.some((event) => event.type === "item.started" || event.type === "item.completed"),
+        false,
+      );
+      assert.equal(events.filter((event) => event.type === "turn.started").length, 1);
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("task.started carries the spawn prompt, capped at 4000 characters", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+
+      const startedFiber = yield* adapter.streamEvents.pipe(
+        Stream.filter((event) => event.type === "task.started"),
+        Stream.take(1),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+
+      const session = yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: ProviderDriverKind.make("claudeAgent"),
+        runtimeMode: "full-access",
+      });
+      yield* adapter.sendTurn({
+        threadId: session.threadId,
+        input: "spawn an agent",
+        attachments: [],
+      });
+
+      const longPrompt = "a".repeat(4500);
+      harness.query.emit({
+        type: "stream_event",
+        session_id: "sdk-session",
+        uuid: "stream-task-prompt",
+        parent_tool_use_id: null,
+        event: {
+          type: "content_block_start",
+          index: 0,
+          content_block: {
+            type: "tool_use",
+            id: "toolu_agent_prompt",
+            name: "Task",
+            input: {
+              description: "Review the database layer",
+              prompt: longPrompt,
+              subagent_type: "code-reviewer",
+            },
+          },
+        },
+      } as unknown as SDKMessage);
+      harness.query.emit({
+        type: "system",
+        subtype: "task_started",
+        task_id: "task-prompt",
+        description: "Review the database layer",
+        task_type: "local_agent",
+        subagent_type: "code-reviewer",
+        tool_use_id: "toolu_agent_prompt",
+        uuid: "task-prompt-uuid",
+        session_id: "sdk-session",
+      } as unknown as SDKMessage);
+
+      const [started] = Array.from(yield* Fiber.join(startedFiber));
+      assert.equal(started?.type, "task.started");
+      if (started?.type === "task.started") {
+        assert.equal(started.payload.prompt, longPrompt.slice(0, 4000));
+      }
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
   it.effect("closes the session when the Claude stream aborts after a turn starts", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {

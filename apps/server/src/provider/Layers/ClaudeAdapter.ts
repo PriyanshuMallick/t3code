@@ -44,6 +44,7 @@ import {
   type RuntimeTaskStatus,
   type RuntimeTaskUsage,
   type TaskAgentLinkage,
+  type TaskNoteKind,
   type TaskRunHandles,
   ThreadId,
   TurnId,
@@ -975,6 +976,23 @@ function trimmedString(value: unknown): string | undefined {
   }
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : undefined;
+}
+
+/**
+ * Wire caps for subagent text. Narration and spawn prompts are unbounded at
+ * the source, and every byte here is persisted per activity and synced to
+ * every connected client.
+ */
+const TASK_NOTE_TEXT_MAX = 8000;
+const TASK_PROMPT_MAX = 4000;
+
+/** Trimmed `value` capped at `max` characters, or undefined when it is empty. */
+function cappedText(value: unknown, max: number): string | undefined {
+  const trimmed = trimmedString(value);
+  if (trimmed === undefined) {
+    return undefined;
+  }
+  return trimmed.length > max ? trimmed.slice(0, max).trimEnd() : trimmed;
 }
 
 /**
@@ -2865,6 +2883,63 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     }
   });
 
+  /**
+   * Turns one subagent assistant snapshot into append-only task.note rows for
+   * the Agents surface. Notes are cut from completed blocks only — the matching
+   * stream deltas stay dropped in handleStreamEvent — so a chatty fleet costs
+   * one event per block instead of one per token.
+   */
+  const emitSubagentNotes = Effect.fn("emitSubagentNotes")(function* (
+    context: ClaudeSessionContext,
+    taskId: string,
+    message: Extract<SDKMessage, { type: "assistant" }>,
+  ) {
+    const content = message.message?.content;
+    if (!Array.isArray(content)) {
+      return;
+    }
+    const linkage = taskLinkageFor(context.taskAgents, taskId);
+    for (const block of content) {
+      if (!block || typeof block !== "object") {
+        continue;
+      }
+      const narration = block as { type?: unknown; text?: unknown; thinking?: unknown };
+      const noteKind: TaskNoteKind | undefined =
+        narration.type === "text" ? "text" : narration.type === "thinking" ? "thinking" : undefined;
+      if (!noteKind) {
+        continue;
+      }
+      const text = cappedText(
+        noteKind === "text" ? narration.text : narration.thinking,
+        TASK_NOTE_TEXT_MAX,
+      );
+      if (!text) {
+        continue;
+      }
+      const stamp = yield* makeEventStamp();
+      yield* offerRuntimeEvent({
+        type: "task.note",
+        eventId: stamp.eventId,
+        provider: PROVIDER,
+        createdAt: stamp.createdAt,
+        threadId: context.session.threadId,
+        ...(context.turnState ? { turnId: asCanonicalTurnId(context.turnState.turnId) } : {}),
+        payload: {
+          taskId: RuntimeTaskId.make(taskId),
+          noteKind,
+          text,
+          ...linkage,
+        },
+        providerRefs: nativeProviderRefs(context),
+        raw: {
+          source: "claude.sdk.message",
+          method: "claude/assistant",
+          payload: message,
+        },
+      });
+    }
+  });
+
   const handleAssistantMessage = Effect.fn("handleAssistantMessage")(function* (
     context: ClaudeSessionContext,
     message: SDKMessage,
@@ -2897,6 +2972,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             snapshotModel,
           );
         }
+      }
+      // The snapshot still stays out of the parent transcript; its narration
+      // rides the task.* lane instead. A snapshot whose task_started has not
+      // arrived (or a task that asked for no transcript) yields no notes.
+      if (owningTaskId && owningAgent && !owningAgent.skipTranscript) {
+        yield* emitSubagentNotes(context, owningTaskId, message);
       }
       context.lastAssistantUuid = message.uuid;
       yield* updateResumeCursor(context);
@@ -3261,6 +3342,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           model,
           effort,
         });
+        // The launching tool's prompt is the only place the subagent's brief
+        // appears; carrying it here lets the Agents surface show it without
+        // reading back the spawning tool call.
+        const prompt = cappedText(launchInput?.prompt, TASK_PROMPT_MAX);
         context.liveTaskIds.add(message.task_id);
         yield* offerRuntimeEvent({
           ...base,
@@ -3268,6 +3353,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           payload: {
             taskId: RuntimeTaskId.make(message.task_id),
             description: message.description,
+            ...(prompt ? { prompt } : {}),
             ...(message.task_type ? { taskType: message.task_type } : {}),
             ...(owningAgentId ? { agentId: owningAgentId } : {}),
             ...(message.description ? { title: message.description } : {}),
@@ -4309,6 +4395,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         ...(existingResumeSessionId ? { resume: existingResumeSessionId } : {}),
         ...(newSessionId ? { sessionId: newSessionId } : {}),
         includePartialMessages: true,
+        // Forwards each subagent's own conversation as assistant messages
+        // tagged with the spawning Task tool's id. They never reach the parent
+        // transcript; the adapter turns their narration into task.note rows.
+        forwardSubagentText: true,
         canUseTool,
         onUserDialog,
         supportedDialogKinds: ["resume_return"],
