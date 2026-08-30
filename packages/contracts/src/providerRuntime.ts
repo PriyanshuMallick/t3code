@@ -180,6 +180,7 @@ const ProviderRuntimeEventType = Schema.Literals([
   "task.progress",
   "task.updated",
   "task.completed",
+  "task.note",
   "hook.started",
   "hook.progress",
   "hook.completed",
@@ -231,6 +232,7 @@ const TaskStartedType = Schema.Literal("task.started");
 const TaskProgressType = Schema.Literal("task.progress");
 const TaskUpdatedType = Schema.Literal("task.updated");
 const TaskCompletedType = Schema.Literal("task.completed");
+const TaskNoteType = Schema.Literal("task.note");
 const HookStartedType = Schema.Literal("hook.started");
 const HookProgressType = Schema.Literal("hook.progress");
 const HookCompletedType = Schema.Literal("hook.completed");
@@ -594,6 +596,12 @@ export type TaskAgentLinkage = typeof TaskAgentLinkage.Type;
 const TaskStartedPayload = Schema.Struct({
   taskId: RuntimeTaskId,
   description: Schema.optional(TrimmedNonEmptyStringSchema),
+  /**
+   * Launch prompt handed to the subagent, truncated at the adapter. Rides
+   * the start row so the Agents surface can show what the agent was asked
+   * to do without re-reading the spawning tool call.
+   */
+  prompt: Schema.optional(TrimmedNonEmptyStringSchema),
   ...taskAgentLinkageFields,
 });
 export type TaskStartedPayload = typeof TaskStartedPayload.Type;
@@ -649,6 +657,23 @@ const TaskCompletedPayload = Schema.Struct({
   ...taskAgentLinkageFields,
 });
 export type TaskCompletedPayload = typeof TaskCompletedPayload.Type;
+
+export const TaskNoteKind = Schema.Literals(["text", "thinking"]);
+export type TaskNoteKind = typeof TaskNoteKind.Type;
+
+/**
+ * One completed narration block from inside a subagent (assistant text or
+ * thinking), append-only history for the Agents surface transcript. Emitted
+ * per completed block, never per streaming delta, so a chatty fleet stays
+ * bounded on the wire.
+ */
+const TaskNotePayload = Schema.Struct({
+  taskId: RuntimeTaskId,
+  noteKind: TaskNoteKind,
+  text: TrimmedNonEmptyStringSchema,
+  ...taskAgentLinkageFields,
+});
+export type TaskNotePayload = typeof TaskNotePayload.Type;
 
 const HookStartedPayload = Schema.Struct({
   hookId: TrimmedNonEmptyStringSchema,
@@ -1019,6 +1044,13 @@ const ProviderRuntimeTaskCompletedEvent = Schema.Struct({
 });
 export type ProviderRuntimeTaskCompletedEvent = typeof ProviderRuntimeTaskCompletedEvent.Type;
 
+const ProviderRuntimeTaskNoteEvent = Schema.Struct({
+  ...ProviderRuntimeEventBase.fields,
+  type: TaskNoteType,
+  payload: TaskNotePayload,
+});
+export type ProviderRuntimeTaskNoteEvent = typeof ProviderRuntimeTaskNoteEvent.Type;
+
 const ProviderRuntimeHookStartedEvent = Schema.Struct({
   ...ProviderRuntimeEventBase.fields,
   type: HookStartedType,
@@ -1174,6 +1206,7 @@ export const ProviderRuntimeEventV2 = Schema.Union([
   ProviderRuntimeTaskProgressEvent,
   ProviderRuntimeTaskUpdatedEvent,
   ProviderRuntimeTaskCompletedEvent,
+  ProviderRuntimeTaskNoteEvent,
   ProviderRuntimeHookStartedEvent,
   ProviderRuntimeHookProgressEvent,
   ProviderRuntimeHookCompletedEvent,
