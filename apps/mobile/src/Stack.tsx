@@ -26,6 +26,8 @@ import { HardwareKeyboardCommandProvider } from "./features/keyboard/HardwareKey
 import { ReviewCommentComposerSheet } from "./features/review/ReviewCommentComposerSheet";
 import { ReviewSheet } from "./features/review/ReviewSheet";
 import { ThreadTerminalRouteScreen } from "./features/terminal/ThreadTerminalRouteScreen";
+import { AgentDetailSheet } from "./features/threads/AgentDetailSheet";
+import { AgentsSheet } from "./features/threads/AgentsSheet";
 import { GitBranchesSheet } from "./features/threads/git/GitBranchesSheet";
 import { GitCommitSheet } from "./features/threads/git/GitCommitSheet";
 import { GitConfirmSheet } from "./features/threads/git/GitConfirmSheet";
@@ -324,6 +326,8 @@ const WORKSPACE_OVERLAY_ROUTES = new Set([
   "ConnectOnboarding",
   "Connections",
   "ConnectionsNew",
+  "ThreadAgents",
+  "ThreadAgentDetail",
   "GitBranches",
   "GitCommit",
   "GitConfirm",
@@ -513,6 +517,24 @@ export const RootStack = createNativeStackNavigator({
               sheetAllowedDetents: [1],
               sheetGrabberVisible: true,
             }),
+      },
+    }),
+    ThreadAgents: createNativeStackScreen({
+      screen: AgentsSheet,
+      linking: `${THREAD_LINKING_PREFIX}/agents`,
+      options: {
+        ...FORM_SHEET_PRESENTATION_OPTIONS,
+        sheetAllowedDetents: [0.6, 0.92],
+        sheetGrabberVisible: true,
+      },
+    }),
+    ThreadAgentDetail: createNativeStackScreen({
+      screen: AgentDetailSheet,
+      linking: `${THREAD_LINKING_PREFIX}/agents/:agentId`,
+      options: {
+        ...FORM_SHEET_PRESENTATION_OPTIONS,
+        sheetAllowedDetents: [0.6, 0.92],
+        sheetGrabberVisible: true,
       },
     }),
     GitOverview: createNativeStackScreen({

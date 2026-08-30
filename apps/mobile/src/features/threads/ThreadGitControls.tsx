@@ -70,6 +70,7 @@ type ThreadGitHeaderActionItems = {
   readonly terminal: HeaderItem;
   readonly files: HeaderItem;
   readonly git: HeaderItem;
+  readonly agents: HeaderItem | null;
 };
 type QuickActionIcon =
   | "arrow.down.circle"
@@ -104,6 +105,10 @@ type ThreadGitControlsProps = ThreadGitMenuProps & {
   readonly onOpenTerminal: (terminalId?: string | null) => void;
   readonly onOpenNewTerminal: () => void;
   readonly onRunProjectScript: (script: ProjectScript) => Promise<void>;
+  /** Only shown once the native subagent fold reports at least one agent —
+   * absent for threads (or providers) that never spawn subagents. */
+  readonly hasAgents?: boolean;
+  readonly onOpenAgents?: () => void;
 };
 
 function useThreadGitControlModel(props: ThreadGitMenuProps) {
@@ -366,6 +371,19 @@ function useThreadGitHeaderActionItems(props: ThreadGitControlsProps): ThreadGit
         type: "menu",
         variant: "plain",
       },
+      agents:
+        props.hasAgents && props.onOpenAgents
+          ? {
+              accessibilityLabel: "Open agents",
+              icon: { name: "person.crop.circle", type: "sfSymbol" },
+              identifier: "thread-right-agents",
+              label: "Agents",
+              onPress: props.onOpenAgents,
+              sharesBackground: true,
+              type: "button",
+              variant: "plain",
+            }
+          : null,
     }),
     [
       model.currentBranchLabel,
@@ -381,6 +399,8 @@ function useThreadGitHeaderActionItems(props: ThreadGitControlsProps): ThreadGit
       props.canOpenFiles,
       props.canOpenTerminal,
       props.gitStatus,
+      props.hasAgents,
+      props.onOpenAgents,
       props.onOpenNewTerminal,
       props.onOpenTerminal,
       props.onRunProjectScript,
@@ -393,7 +413,13 @@ function useThreadGitHeaderActionItems(props: ThreadGitControlsProps): ThreadGit
 export function useThreadGitRightHeaderItems(props: ThreadGitControlsProps): HeaderItems {
   const actionItems = useThreadGitHeaderActionItems(props);
   return useMemo(
-    () => [actionItems.git, actionItems.files, actionItems.terminal] as HeaderItems,
+    () =>
+      [
+        actionItems.agents,
+        actionItems.git,
+        actionItems.files,
+        actionItems.terminal,
+      ].filter((item): item is HeaderItem => item !== null) as HeaderItems,
     [actionItems],
   );
 }
@@ -401,7 +427,13 @@ export function useThreadGitRightHeaderItems(props: ThreadGitControlsProps): Hea
 export function useThreadGitCenterHeaderItems(props: ThreadGitControlsProps): HeaderItems {
   const actionItems = useThreadGitHeaderActionItems(props);
   return useMemo(
-    () => [actionItems.files, actionItems.git, actionItems.terminal] as HeaderItems,
+    () =>
+      [
+        actionItems.files,
+        actionItems.git,
+        actionItems.terminal,
+        actionItems.agents,
+      ].filter((item): item is HeaderItem => item !== null) as HeaderItems,
     [actionItems],
   );
 }
@@ -486,6 +518,14 @@ export function ThreadGitControls(props: ThreadGitControlsProps) {
           disabled={!props.canOpenFiles}
           icon="folder"
           onPress={model.openFiles}
+          separateBackground
+        />
+      ) : null}
+      {showActionControls && props.hasAgents && props.onOpenAgents ? (
+        <NativeHeaderToolbar.Button
+          accessibilityLabel="Open agents"
+          icon="person.crop.circle"
+          onPress={props.onOpenAgents}
           separateBackground
         />
       ) : null}

@@ -1053,6 +1053,52 @@ describe("buildThreadFeed", () => {
   });
 });
 
+describe("timeline exclusion: task.note", () => {
+  it("keeps task.note rows off the work log via the generic timelineBypass rule", () => {
+    // task.note is the subagent transcript event (Agents sheet narration);
+    // ProviderRuntimeIngestion stamps every row with payload.timelineBypass
+    // so it never leaks into the parent chat, on any client. No task.note-
+    // specific code exists in threadActivity.ts — this locks in that the
+    // existing generic bypass check (isAgentInternalActivity) already covers
+    // it, same as it does for tool.progress/task.progress agent rows.
+    const thread = makeThread({
+      id: ThreadId.make("thread-notes"),
+      projectId: ProjectId.make("project-1"),
+      title: "Subagent narration",
+      activities: [
+        makeActivity({
+          id: EventId.make("note-1"),
+          kind: "task.note",
+          summary: "Agent narration",
+          createdAt: "2026-04-01T00:00:01.000Z",
+          payload: {
+            taskId: "n-1",
+            agentId: "owner",
+            agentKind: "agent",
+            noteKind: "thinking",
+            text: "Considering the approach…",
+            timelineBypass: true,
+          },
+        }),
+        makeActivity({
+          id: EventId.make("done-1"),
+          kind: "task.completed",
+          summary: "Task completed",
+          createdAt: "2026-04-01T00:00:02.000Z",
+          payload: { taskId: "n-1", agentId: "owner", agentKind: "agent" },
+        }),
+      ],
+    });
+
+    const feed = buildThreadFeed(thread);
+    const ids = feed.flatMap((entry) =>
+      entry.type === "activity-group" ? entry.activities.map((row) => row.id) : [],
+    );
+    expect(ids).not.toContain("note-1");
+    expect(ids).toContain("done-1");
+  });
+});
+
 describe("quiet timeline: nested agents", () => {
   it("keeps a nested agent's terminal row but hides its background work", () => {
     const thread = makeThread({

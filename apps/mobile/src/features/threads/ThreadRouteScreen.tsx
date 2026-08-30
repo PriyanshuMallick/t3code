@@ -12,6 +12,10 @@ import {
   requestOlderThreadTurns,
   threadHasOlderTurns,
 } from "@t3tools/client-runtime/state/threads";
+import {
+  deriveAgentPanelModel,
+  foldSubagentActivities,
+} from "@t3tools/client-runtime/state/subagentRuntime";
 import { projectScriptCwd, projectScriptRuntimeEnv } from "@t3tools/shared/projectScripts";
 import { Platform, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -194,6 +198,19 @@ function ThreadRouteContent(
     useThreadSelection();
   const selectedThreadDetailState = props.selectedThreadDetailState;
   const selectedThreadDetail = Option.getOrNull(selectedThreadDetailState.data);
+  // Gates the header's Agents entry point (AgentsSheet). sessionLive stays
+  // true here: mobile has no per-thread session-liveness signal at this
+  // layer, so a dead session's agents keep whatever status they last had
+  // instead of being cascaded to "interrupted" the way web's ChatView does.
+  const agentPanelModel = useMemo(
+    () =>
+      selectedThreadDetail
+        ? deriveAgentPanelModel({
+            agents: foldSubagentActivities(selectedThreadDetail.activities, { sessionLive: true }),
+          })
+        : null,
+    [selectedThreadDetail],
+  );
   // "Load earlier turns" header state for windowed (paginated) thread loads.
   const loadEarlierTurns = useMemo(() => {
     if (selectedThread === null || !threadHasOlderTurns(selectedThreadDetailState)) {
@@ -634,6 +651,11 @@ function ThreadRouteContent(
     onRunProjectScript: handleRunProjectScript,
     onPull: gitActions.onPullSelectedThreadBranch,
     onRunAction: gitActions.onRunSelectedThreadGitAction,
+    hasAgents: agentPanelModel?.hasAgents ?? false,
+    onOpenAgents:
+      agentPanelModel?.hasAgents && environmentIdRaw && threadId
+        ? () => navigation.navigate("ThreadAgents", { environmentId: environmentIdRaw, threadId })
+        : undefined,
   };
   const threadCenterHeaderItems = useThreadGitCenterHeaderItems(threadGitControlProps);
   const compactRightHeaderItems = useThreadGitRightHeaderItems(threadGitControlProps);
