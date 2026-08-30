@@ -51,3 +51,10 @@ list.
 
 The stored selection does not guarantee that OpenCode can still run the model. If the provider
 rejects it, select an available model before trying again.
+
+## Agents panel
+
+See [Agents panel](./agents.md) for how to view subagent activity and details.
+
+OpenCode exposes subagent work that has completed, including reasoning, but does not provide
+access to the agent's live transcript as it runs.

@@ -34,11 +34,16 @@ In an existing Codex thread, send `/feedback` or `/feedback` followed by a descr
 issue. T3 Code uploads the thread and Codex logs to OpenAI and shows a thread ID that you can copy
 and share with OpenAI employees.
 
-## Sub-agent models
+## Agents panel
 
-The web and desktop Agents panel shows each sub-agent's model and reasoning effort when Codex
-reports them. If Codex does not report either value, T3 Code leaves it out instead of using the
-parent agent's settings.
+See [Agents panel](./agents.md) for how to view subagent activity and details.
+
+When Codex reports a subagent's model and reasoning effort, the Agents panel displays them. If
+Codex does not report either value, T3 Code leaves it out instead of using the parent agent's
+settings.
+
+Codex exposes subagent work that has completed, including reasoning, but does not provide access
+to the agent's live transcript as it runs.
 
 ## Approve access to other apps
 

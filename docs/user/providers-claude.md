@@ -46,6 +46,14 @@ offers to compact the conversation before you continue. You can also select **Co
 from the context meter. On every client, you can enter `/compact` in the message composer, and
 Claude can show its own resume prompt when you continue an old session.
 
+## Agents panel
+
+See [Agents panel](./agents.md) for how to view subagent activity and details.
+
+Claude provides full transcript support, including the agent's text responses, internal reasoning
+(thinking), and tool calls as they happen. Click or tap a subagent to watch its work in real time
+or review it after completion.
+
 ## Where Claude Skills Are Loaded
 
 T3 Code looks for Claude skills in the Claude config directory's `skills` folder, then
