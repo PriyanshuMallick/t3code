@@ -10,6 +10,13 @@
  * - Workflow expansion is presentation state. A live run stays expanded when
  *   it settles; older collapsed runs can still be opened at run granularity.
  * - Static status dots, DOM-write elapsed timers, plain token counters.
+ * - Rows split into Working / Finished sections (see ~/lib/agentPanelSections);
+ *   a workflow group's section follows its coordinator's status only, so a
+ *   run's phase tree never gets split across the two headers. Finished can be
+ *   cleared per thread (presentation-only, reload brings it back).
+ * - Clicking a row opens a detail takeover for that agent (spawn prompt,
+ *   full transcript, metrics); back returns to this list without losing scroll
+ *   position semantics, since the list remounts fresh underneath it.
  */
 import { useAtomValue } from "@effect/atom-react";
 import type {
@@ -25,93 +32,24 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { Bot, Braces, Check, ChevronDown, ChevronRight, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import { AgentDetailView } from "~/components/AgentDetailView";
+import {
+  AgentElapsed,
+  elapsedBetween,
+  STATUS_VISUALS,
+  StatusDot,
+  subagentRoleLabel,
+  subagentUsageMetrics,
+} from "~/components/agentPanelPrimitives";
+import {
+  finishedItemIds,
+  groupAgentPanelSections,
+  workingItemIds,
+} from "~/lib/agentPanelSections";
 import { cn } from "~/lib/utils";
 import { orchestrationEnvironment } from "~/state/orchestration";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { Button } from "~/components/ui/button";
-
-/**
- * In-flight states all present as Working (one steady state, per the
- * monitoring-pill design: detail belongs in the activity sub-line, and a
- * stalled/waiting/queued subagent is still the fleet doing its job, not a
- * user problem). Only settled states differentiate.
- */
-const STATUS_VISUALS: Record<RuntimeSubagent["status"], { dotClass: string; label: string }> = {
-  pending: { dotClass: "bg-info", label: "Working" },
-  running: { dotClass: "bg-info", label: "Working" },
-  waiting: { dotClass: "bg-info", label: "Working" },
-  // Idle reads as settled (muted, not sky): a resting Codex child looks done
-  // unless resumed — live-test: sky idle dots read as stuck in-progress.
-  idle: { dotClass: "bg-muted-foreground/50", label: "Idle · resumable" },
-  completed: { dotClass: "bg-success", label: "Completed" },
-  failed: { dotClass: "bg-destructive", label: "Failed" },
-  cancelled: { dotClass: "bg-muted-foreground/60", label: "Stopped" },
-  interrupted: { dotClass: "bg-muted-foreground/60", label: "Stopped" },
-};
-
-function StatusDot({ status }: { status: RuntimeSubagent["status"] }) {
-  return (
-    <span
-      aria-hidden
-      className={cn("size-1.5 shrink-0 rounded-full", STATUS_VISUALS[status].dotClass)}
-    />
-  );
-}
-
-function formatElapsedSeconds(totalSeconds: number): string {
-  const seconds = Math.max(0, Math.floor(totalSeconds));
-  const minutes = Math.floor(seconds / 60);
-  if (minutes === 0) {
-    return `${seconds}s`;
-  }
-  const hours = Math.floor(minutes / 60);
-  if (hours === 0) {
-    return `${minutes}m ${String(seconds % 60).padStart(2, "0")}s`;
-  }
-  return `${hours}h ${String(minutes % 60).padStart(2, "0")}m`;
-}
-
-function elapsedBetween(startedAt: string, endIso: string | null): string {
-  const start = Date.parse(startedAt);
-  const end = endIso ? Date.parse(endIso) : Date.now();
-  if (Number.isNaN(start) || Number.isNaN(end)) {
-    return "";
-  }
-  return formatElapsedSeconds((end - start) / 1000);
-}
-
-/**
- * Elapsed time for the current activation. Live agents self-tick via DOM
- * writes (zero React commits per tick); settled agents freeze at completedAt.
- */
-function AgentElapsed({ agent }: { agent: RuntimeSubagent }) {
-  const textRef = useRef<HTMLSpanElement>(null);
-  const live = agent.status === "running" || agent.status === "waiting";
-  const startedAt = agent.startedAt;
-
-  useEffect(() => {
-    if (!live || !startedAt) {
-      return;
-    }
-    const update = () => {
-      if (textRef.current) {
-        textRef.current.textContent = elapsedBetween(startedAt, null);
-      }
-    };
-    update();
-    const id = setInterval(update, 1000);
-    return () => clearInterval(id);
-  }, [live, startedAt]);
-
-  if (!startedAt) {
-    return null;
-  }
-  return (
-    <span ref={textRef} className="tabular-nums">
-      {elapsedBetween(startedAt, live ? null : agent.completedAt)}
-    </span>
-  );
-}
 
 /**
  * Status-dependent activity line. Live rows lead with what is happening now;
@@ -137,24 +75,28 @@ function agentActivityText(agent: RuntimeSubagent): string | null {
   );
 }
 
-/** Flat, non-interactive agent status line. No unfold. */
-function AgentRow({ agent }: { agent: RuntimeSubagent }) {
+/** Agent status line. Click opens the detail takeover for this agent. */
+function AgentRow({
+  agent,
+  onSelect,
+}: {
+  agent: RuntimeSubagent;
+  onSelect: (id: string) => void;
+}) {
   const visuals = STATUS_VISUALS[agent.status];
   const activity = agentActivityText(agent);
   const modelLabel = formatSubagentModelLabel(agent.model, agent.effort);
-  const role =
-    agent.role?.trim().toLocaleLowerCase() === agent.title.trim().toLocaleLowerCase()
-      ? null
-      : agent.role;
-  const metadata = [
-    modelLabel,
-    agent.usage ? `${formatSubagentTokenCount(agent.usage.totalTokens)} tok` : "— tok",
-    agent.usage?.toolUses !== undefined ? `${agent.usage.toolUses} tools` : null,
-    agent.activationCount > 1 ? `run ${agent.activationCount}` : null,
-  ].filter((value): value is string => value !== null);
+  const role = subagentRoleLabel(agent);
+  const metadata = [modelLabel, ...subagentUsageMetrics(agent)].filter(
+    (value): value is string => value !== null,
+  );
 
   return (
-    <div className="grid h-[3.875rem] grid-cols-[0.375rem_minmax(0,1fr)_auto] grid-rows-[1.25rem_1.125rem_1rem] items-center gap-x-2 rounded-md px-1.5 py-1">
+    <button
+      type="button"
+      onClick={() => onSelect(agent.id)}
+      className="grid h-[3.875rem] w-full grid-cols-[0.375rem_minmax(0,1fr)_auto] grid-rows-[1.25rem_1.125rem_1rem] items-center gap-x-2 rounded-md px-1.5 py-1 text-left hover:bg-accent/40"
+    >
       <span className="col-start-1 row-start-1 flex items-center">
         <StatusDot status={agent.status} />
       </span>
@@ -186,7 +128,7 @@ function AgentRow({ agent }: { agent: RuntimeSubagent }) {
         {metadata.join(" · ")}
       </span>
       <span className="sr-only">{visuals.label}</span>
-    </div>
+    </button>
   );
 }
 
@@ -317,9 +259,11 @@ function WorkflowScriptView({
 function PhaseSection({
   phase,
   defaultOpen = false,
+  onSelectAgent,
 }: {
   phase: AgentPanelWorkflowGroup["phases"][number];
   defaultOpen?: boolean;
+  onSelectAgent: (id: string) => void;
 }) {
   const [open, setOpen] = useState(defaultOpen || phase.state === "running");
   const previousState = useRef(phase.state);
@@ -368,7 +312,11 @@ function PhaseSection({
           </span>
         ) : null}
       </button>
-      {open ? phase.members.map((member) => <AgentRow key={member.id} agent={member} />) : null}
+      {open
+        ? phase.members.map((member) => (
+            <AgentRow key={member.id} agent={member} onSelect={onSelectAgent} />
+          ))
+        : null}
     </div>
   );
 }
@@ -379,11 +327,13 @@ function ExpandedWorkflowSection({
   environmentId,
   threadId,
   onCollapse,
+  onSelectAgent,
 }: {
   group: AgentPanelWorkflowGroup;
   environmentId: EnvironmentId | null;
   threadId: ThreadId | null;
   onCollapse: () => void;
+  onSelectAgent: (id: string) => void;
 }) {
   const [scriptOpen, setScriptOpen] = useState(false);
   const members = workflowMembers(group);
@@ -438,13 +388,18 @@ function ExpandedWorkflowSection({
         />
       ) : null}
       {group.phases.map((phase) => (
-        <PhaseSection key={phase.index} phase={phase} defaultOpen={!workflowIsLive(group)} />
+        <PhaseSection
+          key={phase.index}
+          phase={phase}
+          defaultOpen={!workflowIsLive(group)}
+          onSelectAgent={onSelectAgent}
+        />
       ))}
       {group.unphasedMembers.map((member) => (
-        <AgentRow key={member.id} agent={member} />
+        <AgentRow key={member.id} agent={member} onSelect={onSelectAgent} />
       ))}
       {group.phases.length === 0 && group.unphasedMembers.length === 0 ? (
-        <AgentRow agent={group.workflow} />
+        <AgentRow agent={group.workflow} onSelect={onSelectAgent} />
       ) : null}
     </section>
   );
@@ -502,10 +457,12 @@ function WorkflowSection({
   group,
   environmentId,
   threadId,
+  onSelectAgent,
 }: {
   group: AgentPanelWorkflowGroup;
   environmentId: EnvironmentId | null;
   threadId: ThreadId | null;
+  onSelectAgent: (id: string) => void;
 }) {
   const [open, setOpen] = useState(() => workflowIsLive(group));
   return open ? (
@@ -514,10 +471,33 @@ function WorkflowSection({
       environmentId={environmentId}
       threadId={threadId}
       onCollapse={() => setOpen(false)}
+      onSelectAgent={onSelectAgent}
     />
   ) : (
     <CollapsedWorkflowSection group={group} onExpand={() => setOpen(true)} />
   );
+}
+
+/** Looks up a row's live RuntimeSubagent by id: workflow coordinators, their
+ * phase/unphased members, and direct spawns. Returns null once the id ages
+ * out of the roster (e.g. beyond the retention limit), which the panel reads
+ * as "back out of the detail view". */
+function findAgentInModel(model: AgentPanelModel, id: string): RuntimeSubagent | null {
+  for (const group of model.workflows) {
+    if (group.workflow.id === id) return group.workflow;
+    for (const phase of group.phases) {
+      for (const member of phase.members) {
+        if (member.id === id) return member;
+      }
+    }
+    for (const member of group.unphasedMembers) {
+      if (member.id === id) return member;
+    }
+  }
+  for (const agent of model.directAgents) {
+    if (agent.id === id) return agent;
+  }
+  return null;
 }
 
 export function AgentsPanel({
@@ -529,6 +509,38 @@ export function AgentsPanel({
   environmentId?: EnvironmentId | null;
   threadId?: ThreadId | null;
 }) {
+  const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
+  const [clearedIds, setClearedIds] = useState<ReadonlySet<string>>(() => new Set());
+
+  // A cleared item that goes back to Working (reactivation) must reappear in
+  // Finished the next time it settles, not stay hidden forever.
+  useEffect(() => {
+    const working = workingItemIds(model);
+    setClearedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const next = new Set(prev);
+      let changed = false;
+      for (const id of prev) {
+        if (working.has(id)) {
+          next.delete(id);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [model]);
+
+  const selectedAgent = selectedAgentId !== null ? findAgentInModel(model, selectedAgentId) : null;
+  useEffect(() => {
+    if (selectedAgentId !== null && selectedAgent === null) {
+      setSelectedAgentId(null);
+    }
+  }, [selectedAgentId, selectedAgent]);
+
+  if (selectedAgent !== null) {
+    return <AgentDetailView agent={selectedAgent} onBack={() => setSelectedAgentId(null)} />;
+  }
+
   if (!model.hasAgents) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
@@ -542,25 +554,69 @@ export function AgentsPanel({
     );
   }
 
+  const sections = groupAgentPanelSections(model, clearedIds);
+  const handleClearFinished = () => {
+    const ids = finishedItemIds(model);
+    setClearedIds((prev) => new Set([...prev, ...ids]));
+  };
+
   return (
     <div className="flex h-full min-h-0 flex-col">
       <ScrollArea className="min-h-0 flex-1">
         <div className="flex flex-col gap-2 p-2">
-          {model.workflows.map((group) => (
-            <WorkflowSection
-              key={group.workflow.id}
-              group={group}
-              environmentId={environmentId}
-              threadId={threadId}
-            />
-          ))}
-          {model.directAgents.length > 0 ? (
+          {sections.workingCount > 0 ? (
             <section>
               <div className="px-1.5 pt-1 text-[.65rem] font-medium uppercase tracking-wider text-muted-foreground">
-                Direct spawns
+                Working ({sections.workingCount})
               </div>
-              {model.directAgents.map((agent) => (
-                <AgentRow key={agent.id} agent={agent} />
+              {sections.working.workflows.map((group) => (
+                <WorkflowSection
+                  key={group.workflow.id}
+                  group={group}
+                  environmentId={environmentId}
+                  threadId={threadId}
+                  onSelectAgent={setSelectedAgentId}
+                />
+              ))}
+              {sections.working.directAgents.map((agent) => (
+                <AgentRow key={agent.id} agent={agent} onSelect={setSelectedAgentId} />
+              ))}
+            </section>
+          ) : null}
+          {sections.finishedCount > 0 || sections.clearedCount > 0 ? (
+            <section>
+              <div className="flex items-center gap-2 px-1.5 pt-1 text-[.65rem] font-medium uppercase tracking-wider text-muted-foreground">
+                <span>Finished ({sections.finishedCount})</span>
+                {sections.finishedCount > 0 ? (
+                  <button
+                    type="button"
+                    onClick={handleClearFinished}
+                    className="normal-case font-normal text-muted-foreground/70 hover:text-foreground"
+                  >
+                    Clear
+                  </button>
+                ) : null}
+                {sections.clearedCount > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => setClearedIds(new Set())}
+                    className="ml-auto normal-case font-normal text-muted-foreground/70 hover:text-foreground"
+                  >
+                    Show cleared ({sections.clearedCount})
+                  </button>
+                ) : null}
+              </div>
+              {sections.finished.workflows.map((group) => (
+                <WorkflowSection
+                  key={group.workflow.id}
+                  group={group}
+                  environmentId={environmentId}
+                  threadId={threadId}
+                  onSelectAgent={setSelectedAgentId}
+                />
+              ))}
+              {sections.finished.directAgents.map((agent) => (
+                <AgentRow key={agent.id} agent={agent} onSelect={setSelectedAgentId} />
               ))}
             </section>
           ) : null}

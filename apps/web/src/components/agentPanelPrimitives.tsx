@@ -1,0 +1,111 @@
+/**
+ * Shared building blocks between AgentsPanel (the roster) and AgentDetailView
+ * (the per-agent takeover), split out so neither imports the other.
+ */
+import {
+  formatSubagentTokenCount,
+  type RuntimeSubagent,
+} from "@t3tools/client-runtime/state/subagentRuntime";
+import { useEffect, useRef } from "react";
+
+import { cn } from "~/lib/utils";
+
+/**
+ * In-flight states all present as Working (one steady state, per the
+ * monitoring-pill design: detail belongs in the activity sub-line, and a
+ * stalled/waiting/queued subagent is still the fleet doing its job, not a
+ * user problem). Only settled states differentiate.
+ */
+export const STATUS_VISUALS: Record<RuntimeSubagent["status"], { dotClass: string; label: string }> = {
+  pending: { dotClass: "bg-info", label: "Working" },
+  running: { dotClass: "bg-info", label: "Working" },
+  waiting: { dotClass: "bg-info", label: "Working" },
+  // Idle reads as settled (muted, not sky): a resting Codex child looks done
+  // unless resumed — live-test: sky idle dots read as stuck in-progress.
+  idle: { dotClass: "bg-muted-foreground/50", label: "Idle · resumable" },
+  completed: { dotClass: "bg-success", label: "Completed" },
+  failed: { dotClass: "bg-destructive", label: "Failed" },
+  cancelled: { dotClass: "bg-muted-foreground/60", label: "Stopped" },
+  interrupted: { dotClass: "bg-muted-foreground/60", label: "Stopped" },
+};
+
+export function StatusDot({ status }: { status: RuntimeSubagent["status"] }) {
+  return (
+    <span
+      aria-hidden
+      className={cn("size-1.5 shrink-0 rounded-full", STATUS_VISUALS[status].dotClass)}
+    />
+  );
+}
+
+function formatElapsedSeconds(totalSeconds: number): string {
+  const seconds = Math.max(0, Math.floor(totalSeconds));
+  const minutes = Math.floor(seconds / 60);
+  if (minutes === 0) {
+    return `${seconds}s`;
+  }
+  const hours = Math.floor(minutes / 60);
+  if (hours === 0) {
+    return `${minutes}m ${String(seconds % 60).padStart(2, "0")}s`;
+  }
+  return `${hours}h ${String(minutes % 60).padStart(2, "0")}m`;
+}
+
+export function elapsedBetween(startedAt: string, endIso: string | null): string {
+  const start = Date.parse(startedAt);
+  const end = endIso ? Date.parse(endIso) : Date.now();
+  if (Number.isNaN(start) || Number.isNaN(end)) {
+    return "";
+  }
+  return formatElapsedSeconds((end - start) / 1000);
+}
+
+/**
+ * Elapsed time for the current activation. Live agents self-tick via DOM
+ * writes (zero React commits per tick); settled agents freeze at completedAt.
+ */
+export function AgentElapsed({ agent }: { agent: RuntimeSubagent }) {
+  const textRef = useRef<HTMLSpanElement>(null);
+  const live = agent.status === "running" || agent.status === "waiting";
+  const startedAt = agent.startedAt;
+
+  useEffect(() => {
+    if (!live || !startedAt) {
+      return;
+    }
+    const update = () => {
+      if (textRef.current) {
+        textRef.current.textContent = elapsedBetween(startedAt, null);
+      }
+    };
+    update();
+    const id = setInterval(update, 1000);
+    return () => clearInterval(id);
+  }, [live, startedAt]);
+
+  if (!startedAt) {
+    return null;
+  }
+  return (
+    <span ref={textRef} className="tabular-nums">
+      {elapsedBetween(startedAt, live ? null : agent.completedAt)}
+    </span>
+  );
+}
+
+/** null when the role is just a lowercase echo of the title (redundant chip). */
+export function subagentRoleLabel(agent: RuntimeSubagent): string | null {
+  return agent.role?.trim().toLocaleLowerCase() === agent.title.trim().toLocaleLowerCase()
+    ? null
+    : agent.role;
+}
+
+/** Tokens/tools/run-count, in row display order. Model label is separate
+ * (rows fold it in; the detail view shows it as its own chip). */
+export function subagentUsageMetrics(agent: RuntimeSubagent): ReadonlyArray<string> {
+  return [
+    agent.usage ? `${formatSubagentTokenCount(agent.usage.totalTokens)} tok` : "— tok",
+    agent.usage?.toolUses !== undefined ? `${agent.usage.toolUses} tools` : null,
+    agent.activationCount > 1 ? `run ${agent.activationCount}` : null,
+  ].filter((value): value is string => value !== null);
+}

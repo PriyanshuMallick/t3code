@@ -7070,7 +7070,11 @@ function ChatViewContent(props: ChatViewProps) {
         onStateChange={handlePullRequestTabStatusChange}
       />
     ) : activeRightPanelSurface?.kind === "agents" ? (
+      // Keyed per thread: the panel's clear-finished and detail-view selection
+      // are presentation-only, per-thread state that must not leak across a
+      // thread switch (same idiom as DiffPanel's key above).
       <AgentsPanel
+        key={`agents:${activeThreadKey}`}
         model={agentPanelModel}
         environmentId={activeThreadRef?.environmentId ?? null}
         threadId={activeThreadRef?.threadId ?? null}
