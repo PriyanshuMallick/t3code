@@ -82,6 +82,108 @@ describe("runtimeEventToActivities task progress", () => {
     expect(usagePayload).not.toHaveProperty("status");
   });
 });
+describe("runtimeEventToActivities task.started", () => {
+  it("carries the launch prompt through to the activity payload", () => {
+    const event = {
+      ...base,
+      type: "task.started",
+      eventId: EventId.make("evt-task-started-prompt"),
+      payload: {
+        taskId: RuntimeTaskId.make("agent-3"),
+        taskType: "general",
+        description: "Investigate flaky test",
+        prompt: "Investigate why apps/server/src/foo.test.ts is flaky and fix it.",
+      },
+    } satisfies ProviderRuntimeEvent;
+
+    const activities = runtimeEventToActivities(event);
+
+    expect(activities).toHaveLength(1);
+    const payload = activities[0]?.payload as Record<string, unknown>;
+    expect(payload.prompt).toBe("Investigate why apps/server/src/foo.test.ts is flaky and fix it.");
+  });
+
+  it("omits prompt when the event carries none", () => {
+    const event = {
+      ...base,
+      type: "task.started",
+      eventId: EventId.make("evt-task-started-no-prompt"),
+      payload: {
+        taskId: RuntimeTaskId.make("agent-4"),
+        taskType: "general",
+        description: "Investigate flaky test",
+      },
+    } satisfies ProviderRuntimeEvent;
+
+    const activities = runtimeEventToActivities(event);
+
+    const payload = activities[0]?.payload as Record<string, unknown>;
+    expect(payload).not.toHaveProperty("prompt");
+  });
+});
+
+describe("runtimeEventToActivities task.note", () => {
+  it("persists an append-only row keyed by event id, un-truncated at 8000 chars, off the parent timeline", () => {
+    const text = "a".repeat(8_000);
+    const event = {
+      ...base,
+      type: "task.note",
+      eventId: EventId.make("evt-task-note-1"),
+      payload: {
+        taskId: RuntimeTaskId.make("agent-5"),
+        noteKind: "text",
+        text,
+      },
+    } satisfies ProviderRuntimeEvent;
+
+    const activities = runtimeEventToActivities(event);
+
+    expect(activities).toHaveLength(1);
+    const activity = activities[0]!;
+    expect(activity.id).toBe("evt-task-note-1");
+    expect(activity.kind).toBe("task.note");
+    expect(activity.tone).toBe("info");
+    expect(activity.summary).toBe("Agent note");
+    const payload = activity.payload as Record<string, unknown>;
+    expect(payload.taskId).toBe("agent-5");
+    expect(payload.noteKind).toBe("text");
+    expect(payload.text).toBe(text);
+    expect((payload.text as string).length).toBe(8_000);
+    expect(payload.timelineBypass).toBe(true);
+  });
+
+  it("labels a thinking note distinctly and keeps each note's id unique", () => {
+    const first = {
+      ...base,
+      type: "task.note",
+      eventId: EventId.make("evt-task-note-2"),
+      payload: {
+        taskId: RuntimeTaskId.make("agent-6"),
+        noteKind: "thinking",
+        text: "Considering approach A vs B",
+      },
+    } satisfies ProviderRuntimeEvent;
+    const second = {
+      ...base,
+      type: "task.note",
+      eventId: EventId.make("evt-task-note-3"),
+      payload: {
+        taskId: RuntimeTaskId.make("agent-6"),
+        noteKind: "thinking",
+        text: "Settled on approach A",
+      },
+    } satisfies ProviderRuntimeEvent;
+
+    const firstActivities = runtimeEventToActivities(first);
+    const secondActivities = runtimeEventToActivities(second);
+
+    expect(firstActivities[0]?.summary).toBe("Agent thinking");
+    expect(firstActivities[0]?.id).not.toBe(secondActivities[0]?.id);
+    expect(firstActivities[0]?.id).toBe("evt-task-note-2");
+    expect(secondActivities[0]?.id).toBe("evt-task-note-3");
+  });
+});
+
 describe("runtimeEventToActivities tool streaming persistence", () => {
   const accumulatedStdout = [
     "first line of output",

@@ -563,6 +563,33 @@ export function runtimeEventToActivities(
             ...(event.payload.description
               ? { detail: truncateDetail(event.payload.description) }
               : {}),
+            ...(event.payload.prompt ? { prompt: event.payload.prompt } : {}),
+            ...taskLinkageActivityFields(event.payload as Record<string, unknown>),
+          },
+          turnId: toTurnId(event.turnId) ?? null,
+          ...maybeSequence,
+        },
+      ];
+    }
+
+    case "task.note": {
+      return [
+        {
+          // Unlike task.progress's stable per-task id (latest-state), each
+          // note is its own row keyed by event id: notes are append-only
+          // transcript history, so a later note must never replace an
+          // earlier one.
+          id: event.eventId,
+          createdAt: event.createdAt,
+          tone: "info",
+          kind: "task.note",
+          summary: event.payload.noteKind === "thinking" ? "Agent thinking" : "Agent note",
+          payload: {
+            taskId: event.payload.taskId,
+            noteKind: event.payload.noteKind,
+            text: event.payload.text,
+            // Keeps note rows off parent chat timelines on every client.
+            timelineBypass: true,
             ...taskLinkageActivityFields(event.payload as Record<string, unknown>),
           },
           turnId: toTurnId(event.turnId) ?? null,
