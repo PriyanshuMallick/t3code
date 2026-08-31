@@ -8,18 +8,18 @@ When a provider spawns subagents to handle complex work, T3 Code tracks them in 
 
 **Mobile**: Open the thread's header menu and tap **Agents**.
 
-The panel groups subagents into two sections:
+The panel groups subagents and background shells into two collapsible sections:
 
-- **Working**: subagents currently processing or waiting.
-- **Finished**: completed subagents, including those that failed or were interrupted. This section can be empty if no subagents have finished yet.
+- **Working**: subagents currently processing or waiting. Expanded by default.
+- **Settled**: completed subagents, including those that failed or were interrupted. Collapsed by default; the count stays visible.
 
 Each section header shows the number of subagents in that state. Empty sections do not appear.
 
-## Clearing finished agents
+## Clearing settled agents
 
-The **Clear** button on the Finished section header hides the subagents that were finished at the time you clicked it. This is useful when the panel grows crowded during long work.
+The **Clear** button on the Settled section header hides the subagents that were settled at the time you clicked it. This is useful when the panel grows crowded during long work.
 
-New subagents that finish after you clear still appear in Finished.
+New subagents that settle after you clear still appear in Settled.
 
 To undo the clear, use **Show cleared (N)**. Clearing is per-thread and does not persist across page reloads.
 
@@ -34,7 +34,9 @@ Click or tap a subagent in either section to open its detail view. You see:
   - **Tool calls**: actions the subagent took, like running code or querying APIs.
 - **Metrics**: the model used, current status, token count, and elapsed time.
 
-Transcript entries appear as the subagent runs. If the transcript grows large, older entries are dropped to keep it performant.
+Transcript entries appear as the subagent runs, and tool calls expand to show their input and output like in the main chat. Settled agents keep their transcripts. If the transcript grows large, older entries are dropped to keep it performant.
+
+While a subagent is working, a **Stop** button in its detail view ends just that agent without touching the rest of the turn. Stopping is supported for Claude, Codex, and OpenCode.
 
 ## Provider support
 
