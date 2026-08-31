@@ -1,5 +1,5 @@
 /**
- * Working/Finished grouping for mobile's Agents sheet. Web's AgentsPanel keeps
+ * Working/Settled grouping for mobile's Agents sheet. Web's AgentsPanel keeps
  * workflow phase structure (PhaseRail, per-phase collapse); mobile only needs
  * the flat roster split the plan calls for, so workflow members and direct
  * spawns fold into one spawn-ordered list before grouping.
@@ -24,16 +24,17 @@ export function flattenAgentPanelRoster(model: AgentPanelModel): ReadonlyArray<R
     .sort((a, b) => a.firstSeenAt.localeCompare(b.firstSeenAt) || a.id.localeCompare(b.id));
 }
 
-/** Finished = settled work, including idle (a resumable-but-resting Codex
- * child reads as done until reactivated — same rule as web's status dots). */
-export function isFinishedSubagentStatus(status: RuntimeSubagentStatus): boolean {
+/** Settled = done with active work, including idle (a resumable-but-resting
+ * Codex child reads as done until reactivated — same rule as web's status
+ * dots). */
+export function isSettledSubagentStatus(status: RuntimeSubagentStatus): boolean {
   return status === "idle" || isTerminalSubagentStatus(status);
 }
 
 export interface AgentPanelSections {
   readonly working: ReadonlyArray<RuntimeSubagent>;
-  readonly finished: ReadonlyArray<RuntimeSubagent>;
-  /** Finished agents hidden by a prior Clear press; the sheet's "Show
+  readonly settled: ReadonlyArray<RuntimeSubagent>;
+  /** Settled agents hidden by a prior Clear press; the sheet's "Show
    * cleared (N)" affordance surfaces this count and can reset the set. */
   readonly clearedCount: number;
 }
@@ -42,25 +43,25 @@ export interface AgentPanelSections {
  * `clearedIds` is presentation-only state the caller owns (per thread, not
  * persisted): ids frozen into the set at the moment Clear was pressed. An
  * agent that finishes AFTER that moment is not in the set, so it reappears in
- * Finished normally — clearing hides a snapshot, not a rule.
+ * Settled normally — clearing hides a snapshot, not a rule.
  */
 export function groupAgentPanelRoster(
   roster: ReadonlyArray<RuntimeSubagent>,
   clearedIds: ReadonlySet<string>,
 ): AgentPanelSections {
   const working: RuntimeSubagent[] = [];
-  const finished: RuntimeSubagent[] = [];
+  const settled: RuntimeSubagent[] = [];
   let clearedCount = 0;
   for (const agent of roster) {
-    if (!isFinishedSubagentStatus(agent.status)) {
+    if (!isSettledSubagentStatus(agent.status)) {
       working.push(agent);
       continue;
     }
     if (clearedIds.has(agent.id)) {
       clearedCount += 1;
     } else {
-      finished.push(agent);
+      settled.push(agent);
     }
   }
-  return { working, finished, clearedCount };
+  return { working, settled, clearedCount };
 }

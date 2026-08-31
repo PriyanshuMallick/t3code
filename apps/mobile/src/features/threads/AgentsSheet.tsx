@@ -1,5 +1,5 @@
 /**
- * Mobile's Agents roster sheet: the flat Working/Finished view over the
+ * Mobile's Agents roster sheet: the flat Working/Settled view over the
  * native subagent fold (web's counterpart is AgentsPanel.tsx, which keeps
  * workflow phase structure mobile doesn't need — see the plan's "Panel
  * grouping spec"). Opened from the thread header when the fold reports any
@@ -64,35 +64,70 @@ function agentActivityText(agent: RuntimeSubagent): string | null {
   return agent.error ?? agent.result ?? agent.progress ?? (agent.lastToolName ? `▸ ${agent.lastToolName}` : null);
 }
 
-function SectionHeader(props: { readonly label: string }) {
+/** Matches the sidebar's collapsible shelf headers (ThreadListV2Snoozed/
+ * SettledShelfHeader): a hairline divider with the label/count on the left
+ * and a rotating chevron on the right. Count only shows while collapsed. */
+function AccordionHeaderRow(props: {
+  readonly label: string;
+  readonly count: number;
+  readonly expanded: boolean;
+  readonly onToggle: () => void;
+  readonly trailing?: React.ReactNode;
+}) {
   return (
-    <Text className="text-foreground-secondary px-1 pb-1 pt-3 text-2xs font-t3-bold uppercase tracking-[0.9px]">
-      {props.label}
-    </Text>
+    <View className="mb-1.5 mt-3 flex-row items-center gap-2.5 px-1">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: props.expanded }}
+        accessibilityHint={props.expanded ? `Collapses ${props.label}.` : `Expands ${props.label}.`}
+        className="flex-1 flex-row items-center gap-2.5"
+        onPress={props.onToggle}
+        style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+      >
+        <Text className="text-foreground-tertiary text-xs font-t3-medium">
+          {props.expanded ? props.label : `${props.label} (${props.count})`}
+        </Text>
+        <View className="h-px flex-1 bg-border" />
+        <SymbolView
+          name="chevron.down"
+          size={10}
+          tintColorClassName="accent-foreground-muted"
+          type="monochrome"
+          style={{ transform: [{ rotate: props.expanded ? "180deg" : "0deg" }] }}
+        />
+      </Pressable>
+      {props.trailing}
+    </View>
   );
 }
 
-function FinishedSectionHeader(props: {
+function SettledSectionHeader(props: {
   readonly count: number;
   readonly clearedCount: number;
+  readonly expanded: boolean;
+  readonly onToggle: () => void;
   readonly onClear: () => void;
   readonly onShowCleared: () => void;
 }) {
+  const trailing =
+    props.clearedCount > 0 ? (
+      <Pressable onPress={props.onShowCleared} hitSlop={8}>
+        <Text className="text-accent-icon text-2xs font-t3-bold">{`Show cleared (${props.clearedCount})`}</Text>
+      </Pressable>
+    ) : props.count > 0 && props.expanded ? (
+      <Pressable onPress={props.onClear} hitSlop={8}>
+        <Text className="text-foreground-secondary text-2xs font-t3-bold">Clear</Text>
+      </Pressable>
+    ) : null;
+
   return (
-    <View className="flex-row items-center justify-between px-1 pb-1 pt-3">
-      <Text className="text-foreground-secondary text-2xs font-t3-bold uppercase tracking-[0.9px]">
-        {`Finished (${props.count})`}
-      </Text>
-      {props.clearedCount > 0 ? (
-        <Pressable onPress={props.onShowCleared} hitSlop={8}>
-          <Text className="text-accent-icon text-2xs font-t3-bold">{`Show cleared (${props.clearedCount})`}</Text>
-        </Pressable>
-      ) : props.count > 0 ? (
-        <Pressable onPress={props.onClear} hitSlop={8}>
-          <Text className="text-foreground-secondary text-2xs font-t3-bold">Clear</Text>
-        </Pressable>
-      ) : null}
-    </View>
+    <AccordionHeaderRow
+      label="Settled"
+      count={props.count}
+      expanded={props.expanded}
+      onToggle={props.onToggle}
+      trailing={trailing}
+    />
   );
 }
 
@@ -121,6 +156,14 @@ function AgentRosterRow(props: { readonly agent: RuntimeSubagent; readonly onPre
       <View className={cn("mt-1.5 size-2 shrink-0 rounded-full", STATUS_DOT_CLASS[agent.status])} />
       <View className="min-w-0 flex-1 gap-0.5">
         <View className="flex-row items-baseline gap-2">
+          {agent.background ? (
+            <SymbolView
+              name={{ ios: "terminal", android: "terminal" }}
+              size={12}
+              tintColorClassName="foreground-muted"
+              type="monochrome"
+            />
+          ) : null}
           <Text className="text-foreground min-w-0 shrink text-base font-t3-bold" numberOfLines={1}>
             {agent.title}
           </Text>
@@ -147,7 +190,7 @@ function AgentRosterRow(props: { readonly agent: RuntimeSubagent; readonly onPre
 type RosterListItem =
   | { readonly type: "working-header"; readonly key: string; readonly count: number }
   | {
-      readonly type: "finished-header";
+      readonly type: "settled-header";
       readonly key: string;
       readonly count: number;
       readonly clearedCount: number;
@@ -178,6 +221,11 @@ export function AgentsSheet(props: AgentsSheetProps) {
   const [clearedIds, setClearedIds] = useState<ReadonlySet<string>>(() => new Set());
   const sections = useMemo(() => groupAgentPanelRoster(roster, clearedIds), [roster, clearedIds]);
 
+  // Accordion state, presentation-only: Working starts open (it's what the
+  // user is here to watch), Settled starts closed.
+  const [workingExpanded, setWorkingExpanded] = useState(true);
+  const [settledExpanded, setSettledExpanded] = useState(false);
+
   const openAgent = (agentId: string) => {
     navigation.navigate("ThreadAgentDetail", { environmentId, threadId, agentId });
   };
@@ -186,18 +234,18 @@ export function AgentsSheet(props: AgentsSheetProps) {
     ...(sections.working.length > 0
       ? ([{ type: "working-header", key: "working-header", count: sections.working.length }] as const)
       : []),
-    ...sections.working.map((agent) => ({ type: "agent" as const, key: agent.id, agent })),
-    ...(sections.finished.length > 0 || sections.clearedCount > 0
+    ...(workingExpanded ? sections.working.map((agent) => ({ type: "agent" as const, key: agent.id, agent })) : []),
+    ...(sections.settled.length > 0 || sections.clearedCount > 0
       ? ([
           {
-            type: "finished-header",
-            key: "finished-header",
-            count: sections.finished.length,
+            type: "settled-header",
+            key: "settled-header",
+            count: sections.settled.length,
             clearedCount: sections.clearedCount,
           },
         ] as const)
       : []),
-    ...sections.finished.map((agent) => ({ type: "agent" as const, key: agent.id, agent })),
+    ...(settledExpanded ? sections.settled.map((agent) => ({ type: "agent" as const, key: agent.id, agent })) : []),
   ];
 
   return (
@@ -223,17 +271,26 @@ export function AgentsSheet(props: AgentsSheetProps) {
           }}
           renderItem={({ item }) => {
             if (item.type === "working-header") {
-              return <SectionHeader label={`Working (${item.count})`} />;
-            }
-            if (item.type === "finished-header") {
               return (
-                <FinishedSectionHeader
+                <AccordionHeaderRow
+                  label="Working"
+                  count={item.count}
+                  expanded={workingExpanded}
+                  onToggle={() => setWorkingExpanded((value) => !value)}
+                />
+              );
+            }
+            if (item.type === "settled-header") {
+              return (
+                <SettledSectionHeader
                   count={item.count}
                   clearedCount={item.clearedCount}
+                  expanded={settledExpanded}
+                  onToggle={() => setSettledExpanded((value) => !value)}
                   onClear={() =>
                     setClearedIds((current) => {
                       const next = new Set(current);
-                      for (const agent of sections.finished) next.add(agent.id);
+                      for (const agent of sections.settled) next.add(agent.id);
                       return next;
                     })
                   }

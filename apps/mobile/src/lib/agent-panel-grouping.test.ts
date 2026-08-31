@@ -34,6 +34,7 @@ function makeAgent(
     recentActivity: [],
     prompt: null,
     transcript: [],
+    background: false,
     startedAt: overrides.firstSeenAt,
     completedAt: null,
     updatedAt: overrides.firstSeenAt,
@@ -110,10 +111,10 @@ describe("groupAgentPanelRoster", () => {
     "interrupted",
   ];
 
-  it("splits pending/running/waiting into Working and everything else (incl. idle) into Finished", () => {
+  it("splits pending/running/waiting into Working and everything else (incl. idle) into Settled", () => {
     const sections = groupAgentPanelRoster(roster, new Set());
     expect(sections.working.map((agent) => agent.id)).toEqual(["running", "waiting"]);
-    expect(sections.finished.map((agent) => agent.id)).toEqual(["idle", "completed", "failed"]);
+    expect(sections.settled.map((agent) => agent.id)).toEqual(["idle", "completed", "failed"]);
     expect(sections.clearedCount).toBe(0);
   });
 
@@ -122,14 +123,14 @@ describe("groupAgentPanelRoster", () => {
       const agent = makeAgent({ id: status, status, firstSeenAt: "2026-01-01T00:00:00Z" });
       const sections = groupAgentPanelRoster([agent], new Set());
       const inWorking = sections.working.some((a) => a.id === status);
-      const inFinished = sections.finished.some((a) => a.id === status);
-      expect(inWorking !== inFinished).toBe(true);
+      const inSettled = sections.settled.some((a) => a.id === status);
+      expect(inWorking !== inSettled).toBe(true);
     }
   });
 
-  it("hides cleared ids from Finished and counts them", () => {
+  it("hides cleared ids from Settled and counts them", () => {
     const sections = groupAgentPanelRoster(roster, new Set(["completed", "failed"]));
-    expect(sections.finished.map((agent) => agent.id)).toEqual(["idle"]);
+    expect(sections.settled.map((agent) => agent.id)).toEqual(["idle"]);
     expect(sections.clearedCount).toBe(2);
   });
 
@@ -141,6 +142,6 @@ describe("groupAgentPanelRoster", () => {
     );
     const sections = groupAgentPanelRoster(reactivated, new Set(["completed"]));
     expect(sections.working.map((agent) => agent.id)).toContain("completed");
-    expect(sections.finished.map((agent) => agent.id)).not.toContain("completed");
+    expect(sections.settled.map((agent) => agent.id)).not.toContain("completed");
   });
 });

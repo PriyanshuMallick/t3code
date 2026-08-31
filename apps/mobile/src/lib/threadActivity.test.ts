@@ -16,6 +16,7 @@ import {
   buildPendingUserInputAnswers,
   buildThreadFeed,
   derivePendingApprovals,
+  deriveAgentToolActivities,
   deriveThreadFeedPresentation,
   isPendingUserInputOptionSelected,
   setPendingUserInputCustomAnswer,
@@ -1096,6 +1097,59 @@ describe("timeline exclusion: task.note", () => {
     );
     expect(ids).not.toContain("note-1");
     expect(ids).toContain("done-1");
+  });
+});
+
+describe("deriveAgentToolActivities", () => {
+  it("keeps only tool rows owned by the given agent, formatted like the main feed", () => {
+    const activities = [
+      makeActivity({
+        id: EventId.make("owned-started"),
+        kind: "tool.started",
+        summary: "Run tests",
+        createdAt: "2026-04-01T00:00:01.000Z",
+        payload: { agentId: "agent-1", title: "Run tests", itemType: "command_execution" },
+      }),
+      makeActivity({
+        id: EventId.make("owned-completed"),
+        kind: "tool.completed",
+        tone: "tool",
+        summary: "Run tests completed",
+        createdAt: "2026-04-01T00:00:02.000Z",
+        payload: {
+          agentId: "agent-1",
+          title: "Run tests",
+          itemType: "command_execution",
+          detail: "/bin/zsh -lc 'bun run test'",
+        },
+      }),
+      makeActivity({
+        id: EventId.make("other-agent-completed"),
+        kind: "tool.completed",
+        tone: "tool",
+        summary: "Read file",
+        createdAt: "2026-04-01T00:00:03.000Z",
+        payload: { agentId: "agent-2", title: "Read file", itemType: "file_read" },
+      }),
+      makeActivity({
+        id: EventId.make("unowned-completed"),
+        kind: "tool.completed",
+        tone: "tool",
+        summary: "Unowned tool",
+        createdAt: "2026-04-01T00:00:04.000Z",
+        payload: { title: "Unowned tool" },
+      }),
+    ];
+
+    const rows = deriveAgentToolActivities(activities, "agent-1");
+    expect(rows.map((row) => row.id)).toEqual(["owned-completed"]);
+    expect(rows[0]).toMatchObject({
+      summary: "Run tests",
+      detail: "bun run test",
+      canExpand: true,
+      icon: "command",
+    });
+    expect(rows[0]?.getFullDetail()).toBe("/bin/zsh -lc 'bun run test'");
   });
 });
 

@@ -1723,6 +1723,61 @@ export function buildPendingUserInputAnswers(
   return answers;
 }
 
+function toThreadFeedActivity(entry: DerivedWorkLogEntry): ThreadFeedActivity {
+  const summary = workEntryHeading(entry);
+  const detail = workEntryPreview(entry);
+  const getFullDetail = memoizeValue(() => buildWorkEntryExpandedBody(entry));
+  const getCopyText = memoizeValue(() =>
+    [summary, detail, getFullDetail()]
+      .filter((value, index, values): value is string => {
+        return Boolean(value) && values.indexOf(value) === index;
+      })
+      .join("\n"),
+  );
+  return {
+    id: entry.id,
+    createdAt: entry.createdAt,
+    turnId: entry.turnId,
+    summary,
+    detail,
+    canExpand: workEntryHasExpandedBody(entry),
+    getFullDetail,
+    getCopyText,
+    icon: workEntryIcon(entry),
+    toolLike: workLogEntryIsToolLike(entry),
+    status: workEntryStatus(entry),
+    ...(entry.toolLifecycleStatus ? { lifecycleStatus: entry.toolLifecycleStatus } : {}),
+    workEntry: entry,
+  };
+}
+
+/**
+ * Tool rows owned by one subagent (payload.agentId === agentId), formatted
+ * with the same heading/detail/expanded-body logic the main feed's work log
+ * uses — deriveWorkLogEntries excludes these from the parent chat via
+ * isAgentInternalActivity, so the Agents surface is the only place they
+ * render.
+ */
+export function deriveAgentToolActivities(
+  activities: ReadonlyArray<OrchestrationThreadActivity>,
+  agentId: string,
+): ThreadFeedActivity[] {
+  const owned = Arr.sort(activities, activityOrder).filter((activity) => {
+    if (activity.kind === "tool.started" || activity.kind === "tool.progress") {
+      return false;
+    }
+    if (!activity.kind.startsWith("tool.")) {
+      return false;
+    }
+    const payload =
+      activity.payload && typeof activity.payload === "object"
+        ? (activity.payload as Record<string, unknown>)
+        : null;
+    return payload?.agentId === agentId;
+  });
+  return collapseDerivedWorkLogEntries(owned.map(toDerivedWorkLogEntry)).map(toThreadFeedActivity);
+}
+
 export function buildThreadFeed(
   thread: OrchestrationThread,
   options?: {
@@ -1754,39 +1809,13 @@ export function buildThreadFeed(
             oldestLoadedMessageCreatedAt === null || entry.createdAt >= oldestLoadedMessageCreatedAt
           );
         })
-        .map<RawThreadFeedEntry>((entry) => {
-          const summary = workEntryHeading(entry);
-          const detail = workEntryPreview(entry);
-          const getFullDetail = memoizeValue(() => buildWorkEntryExpandedBody(entry));
-          const getCopyText = memoizeValue(() =>
-            [summary, detail, getFullDetail()]
-              .filter((value, index, values): value is string => {
-                return Boolean(value) && values.indexOf(value) === index;
-              })
-              .join("\n"),
-          );
-          return {
-            type: "activity",
-            id: entry.id,
-            createdAt: entry.createdAt,
-            turnId: entry.turnId,
-            activity: {
-              id: entry.id,
-              createdAt: entry.createdAt,
-              turnId: entry.turnId,
-              summary,
-              detail,
-              canExpand: workEntryHasExpandedBody(entry),
-              getFullDetail,
-              getCopyText,
-              icon: workEntryIcon(entry),
-              toolLike: workLogEntryIsToolLike(entry),
-              status: workEntryStatus(entry),
-              ...(entry.toolLifecycleStatus ? { lifecycleStatus: entry.toolLifecycleStatus } : {}),
-              workEntry: entry,
-            },
-          };
-        }),
+        .map<RawThreadFeedEntry>((entry) => ({
+          type: "activity",
+          id: entry.id,
+          createdAt: entry.createdAt,
+          turnId: entry.turnId,
+          activity: toThreadFeedActivity(entry),
+        })),
     ],
     (s) => new Date(s.createdAt),
     Order.Date,
