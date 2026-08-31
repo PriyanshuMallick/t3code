@@ -2994,6 +2994,46 @@ export function makeOpenCodeAdapter(
       );
     });
 
+    const stopTask: NonNullable<OpenCodeAdapterShape["stopTask"]> = Effect.fn("stopTask")(
+      function* (threadId, taskId) {
+        const context = yield* ensureSessionContext(sessions, threadId);
+        if (!context.relatedSessionIds.has(taskId)) {
+          return yield* new ProviderAdapterRequestError({
+            provider: PROVIDER,
+            method: "session.abort",
+            detail: `OpenCode session '${taskId}' is not a child of this thread.`,
+          });
+        }
+        yield* runOpenCodeSdk("session.abort", (signal) =>
+          context.client.session.abort({ sessionID: taskId }, { signal }),
+        ).pipe(
+          Effect.timeout("10 seconds"),
+          Effect.catchTags({
+            OpenCodeRuntimeError: (cause) => Effect.fail(toRequestError(cause)),
+            TimeoutError: (cause) =>
+              Effect.fail(
+                new ProviderAdapterRequestError({
+                  provider: PROVIDER,
+                  method: "session.abort",
+                  detail: "OpenCode child session abort did not complete within 10 seconds.",
+                  cause,
+                }),
+              ),
+          }),
+        );
+        // OpenCode publishes no task lifecycle for child sessions, so nothing
+        // else would ever settle this row on the Agents panel.
+        yield* emit({
+          ...(yield* buildEventBase({
+            threadId,
+            ...(context.activeTurnId ? { turnId: context.activeTurnId } : {}),
+          })),
+          type: "task.updated",
+          payload: { taskId, status: "cancelled" },
+        });
+      },
+    );
+
     const interruptTurn: OpenCodeAdapterShape["interruptTurn"] = Effect.fn("interruptTurn")(
       function* (threadId, turnId) {
         const context = yield* ensureSessionContext(sessions, threadId);
@@ -3244,6 +3284,7 @@ export function makeOpenCodeAdapter(
       startSession,
       sendTurn,
       interruptTurn,
+      stopTask,
       respondToRequest,
       respondToUserInput,
       stopSession,

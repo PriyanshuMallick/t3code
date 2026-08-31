@@ -22,6 +22,7 @@ import {
   OpenCodeSettings,
   ProviderDriverKind,
   ProviderInstanceId,
+  RuntimeTaskId,
   ThreadId,
 } from "@t3tools/contracts";
 import { createModelSelection } from "@t3tools/shared/model";
@@ -2778,6 +2779,84 @@ it.layer(OpenCodeAdapterTestLayer)("OpenCodeAdapterLive", (it) => {
 
         yield* adapter.stopSession(threadId);
       }),
+  );
+
+  it.effect("stopTask aborts one child session and settles its Agents row", () =>
+    Effect.gen(function* () {
+      const adapter = yield* OpenCodeAdapter;
+      const threadId = asThreadId("thread-child-stop");
+      runtimeMock.state.subscribedEvents = [
+        {
+          id: "evt-child-stop-created",
+          type: "session.created",
+          properties: {
+            sessionID: "ses_child_stop",
+            info: {
+              id: "ses_child_stop",
+              parentID: "http://127.0.0.1:9999/session",
+              title: "Child session",
+            },
+          },
+        },
+        {
+          id: "evt-child-stop-message",
+          type: "message.updated",
+          properties: {
+            sessionID: "ses_child_stop",
+            info: { id: "msg-child-stop", role: "assistant" },
+          },
+        },
+        {
+          id: "evt-child-stop-text-part",
+          type: "message.part.updated",
+          properties: {
+            sessionID: "ses_child_stop",
+            part: {
+              id: "part-child-stop-text",
+              sessionID: "ses_child_stop",
+              messageID: "msg-child-stop",
+              type: "text",
+              text: "Working on it",
+              time: { start: 1, end: 2 },
+            },
+            time: 2,
+          },
+        },
+      ];
+
+      const noteFiber = yield* adapter.streamEvents.pipe(
+        Stream.filter((event) => event.threadId === threadId && event.type === "task.note"),
+        Stream.take(1),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+      yield* adapter.startSession({
+        provider: ProviderDriverKind.make("opencode"),
+        threadId,
+        runtimeMode: "full-access",
+      });
+      yield* Fiber.join(noteFiber).pipe(Effect.timeout("1 second"));
+
+      const updatedFiber = yield* adapter.streamEvents.pipe(
+        Stream.filter((event) => event.threadId === threadId && event.type === "task.updated"),
+        Stream.take(1),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+      yield* adapter.stopTask!(threadId, RuntimeTaskId.make("ses_child_stop"));
+
+      NodeAssert.ok(runtimeMock.state.abortCalls.includes("ses_child_stop"));
+      const updated = Array.from(yield* Fiber.join(updatedFiber).pipe(Effect.timeout("1 second")));
+      NodeAssert.equal(updated.length, 1);
+      const settled = updated[0];
+      NodeAssert.equal(settled?.type, "task.updated");
+      if (settled?.type === "task.updated") {
+        NodeAssert.equal(settled.payload.taskId, "ses_child_stop");
+        NodeAssert.equal(settled.payload.status, "cancelled");
+      }
+
+      yield* adapter.stopSession(threadId);
+    }),
   );
 
   it.effect(

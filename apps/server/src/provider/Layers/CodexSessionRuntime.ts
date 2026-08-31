@@ -197,6 +197,8 @@ export interface CodexSessionRuntimeShape {
     input: CodexSessionRuntimeSendTurnInput,
   ) => Effect.Effect<ProviderTurnStartResult, CodexSessionRuntimeError>;
   readonly interruptTurn: (turnId?: TurnId) => Effect.Effect<void, CodexSessionRuntimeError>;
+  /** Interrupt one collab child's live turn. `childThreadId` is its provider thread id. */
+  readonly stopTask: (childThreadId: string) => Effect.Effect<void, CodexSessionRuntimeError>;
   readonly readThread: Effect.Effect<CodexThreadSnapshot, CodexSessionRuntimeError>;
   readonly rollbackThread: (
     numTurns: number,
@@ -2385,6 +2387,20 @@ export const makeCodexSessionRuntime = (
           yield* client.request("turn/interrupt", {
             threadId: providerThreadId,
             turnId: effectiveTurnId,
+          });
+        }),
+      // The child answers with turn/completed (status interrupted), which the
+      // notification router already turns into a terminal collabAgent event.
+      stopTask: (childThreadId) =>
+        Effect.gen(function* () {
+          const liveChildTurns = yield* Ref.get(collabChildLiveTurnsRef);
+          const childTurnId = liveChildTurns.get(childThreadId);
+          if (!childTurnId) {
+            return;
+          }
+          yield* client.request("turn/interrupt", {
+            threadId: childThreadId,
+            turnId: childTurnId,
           });
         }),
       readThread: Effect.gen(function* () {
