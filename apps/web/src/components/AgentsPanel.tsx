@@ -10,10 +10,12 @@
  * - Workflow expansion is presentation state. A live run stays expanded when
  *   it settles; older collapsed runs can still be opened at run granularity.
  * - Static status dots, DOM-write elapsed timers, plain token counters.
- * - Rows split into Working / Finished sections (see ~/lib/agentPanelSections);
+ * - Rows split into Working / Settled sections (see ~/lib/agentPanelSections);
  *   a workflow group's section follows its coordinator's status only, so a
- *   run's phase tree never gets split across the two headers. Finished can be
- *   cleared per thread (presentation-only, reload brings it back).
+ *   run's phase tree never gets split across the two headers. Each section is
+ *   an accordion (Working starts open, Settled starts closed); counts stay
+ *   visible either way. Settled can be cleared per thread (presentation-only,
+ *   reload brings it back).
  * - Clicking a row opens a detail takeover for that agent (spawn prompt,
  *   full transcript, metrics); back returns to this list without losing scroll
  *   position semantics, since the list remounts fresh underneath it.
@@ -28,9 +30,9 @@ import {
   formatSubagentModelLabel,
   formatSubagentTokenCount,
 } from "@t3tools/client-runtime/state/subagentRuntime";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { Bot, Braces, Check, ChevronDown, ChevronRight, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import type { EnvironmentId, OrchestrationThreadActivity, ThreadId } from "@t3tools/contracts";
+import { Bot, Braces, Check, ChevronDown, ChevronRight, Terminal, X } from "lucide-react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { AgentDetailView } from "~/components/AgentDetailView";
 import {
@@ -42,7 +44,7 @@ import {
   subagentUsageMetrics,
 } from "~/components/agentPanelPrimitives";
 import {
-  finishedItemIds,
+  settledItemIds,
   groupAgentPanelSections,
   workingItemIds,
 } from "~/lib/agentPanelSections";
@@ -50,6 +52,8 @@ import { cn } from "~/lib/utils";
 import { orchestrationEnvironment } from "~/state/orchestration";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { Button } from "~/components/ui/button";
+
+const EMPTY_ACTIVITIES: ReadonlyArray<OrchestrationThreadActivity> = [];
 
 /**
  * Status-dependent activity line. Live rows lead with what is happening now;
@@ -100,7 +104,10 @@ function AgentRow({
       <span className="col-start-1 row-start-1 flex items-center">
         <StatusDot status={agent.status} />
       </span>
-      <span className="col-start-2 row-start-1 flex min-w-0 items-baseline gap-2">
+      <span className="col-start-2 row-start-1 flex min-w-0 items-center gap-2">
+        {agent.background ? (
+          <Terminal aria-hidden className="size-3 shrink-0 text-muted-foreground/70" />
+        ) : null}
         <span className="min-w-0 truncate text-sm font-medium">{agent.title}</span>
         {role ? (
           <span className="max-w-28 shrink-0 truncate rounded-sm border border-border/60 px-1 font-mono text-[.65rem] text-muted-foreground">
@@ -500,20 +507,69 @@ function findAgentInModel(model: AgentPanelModel, id: string): RuntimeSubagent |
   return null;
 }
 
+/**
+ * Accordion section header: label + live count, a hairline divider, and a
+ * chevron that rotates 180° when open — same idiom as the Sidebar's
+ * snoozed/settled shelves. Counts stay visible whether the section is open
+ * or collapsed.
+ */
+function SectionHeader({
+  label,
+  count,
+  open,
+  onToggle,
+  children,
+}: {
+  label: string;
+  count: number;
+  open: boolean;
+  onToggle: () => void;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="mb-1 flex w-full items-center gap-2 px-1.5 pt-1">
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        className="flex shrink-0 items-center gap-1.5 text-[.65rem] font-medium uppercase tracking-wider text-muted-foreground hover:text-foreground"
+      >
+        <span>
+          {label} ({count})
+        </span>
+        <ChevronDown
+          aria-hidden
+          className={cn("size-3 shrink-0 transition-transform", open && "rotate-180")}
+        />
+      </button>
+      <span className="h-px flex-1 bg-border/60" />
+      {children}
+    </div>
+  );
+}
+
 export function AgentsPanel({
   model,
   environmentId = null,
   threadId = null,
+  threadActivities = EMPTY_ACTIVITIES,
+  workspaceRoot,
+  onStopAgent,
 }: {
   model: AgentPanelModel;
   environmentId?: EnvironmentId | null;
   threadId?: ThreadId | null;
+  threadActivities?: ReadonlyArray<OrchestrationThreadActivity>;
+  workspaceRoot?: string | undefined;
+  onStopAgent?: ((taskId: string) => void) | undefined;
 }) {
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
   const [clearedIds, setClearedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [workingOpen, setWorkingOpen] = useState(true);
+  const [settledOpen, setSettledOpen] = useState(false);
 
   // A cleared item that goes back to Working (reactivation) must reappear in
-  // Finished the next time it settles, not stay hidden forever.
+  // Settled the next time it settles, not stay hidden forever.
   useEffect(() => {
     const working = workingItemIds(model);
     setClearedIds((prev) => {
@@ -538,7 +594,15 @@ export function AgentsPanel({
   }, [selectedAgentId, selectedAgent]);
 
   if (selectedAgent !== null) {
-    return <AgentDetailView agent={selectedAgent} onBack={() => setSelectedAgentId(null)} />;
+    return (
+      <AgentDetailView
+        agent={selectedAgent}
+        threadActivities={threadActivities}
+        workspaceRoot={workspaceRoot}
+        onBack={() => setSelectedAgentId(null)}
+        onStop={onStopAgent ? () => onStopAgent(selectedAgent.id) : undefined}
+      />
+    );
   }
 
   if (!model.hasAgents) {
@@ -555,8 +619,8 @@ export function AgentsPanel({
   }
 
   const sections = groupAgentPanelSections(model, clearedIds);
-  const handleClearFinished = () => {
-    const ids = finishedItemIds(model);
+  const handleClearSettled = () => {
+    const ids = settledItemIds(model);
     setClearedIds((prev) => new Set([...prev, ...ids]));
   };
 
@@ -566,32 +630,43 @@ export function AgentsPanel({
         <div className="flex flex-col gap-2 p-2">
           {sections.workingCount > 0 ? (
             <section>
-              <div className="px-1.5 pt-1 text-[.65rem] font-medium uppercase tracking-wider text-muted-foreground">
-                Working ({sections.workingCount})
-              </div>
-              {sections.working.workflows.map((group) => (
-                <WorkflowSection
-                  key={group.workflow.id}
-                  group={group}
-                  environmentId={environmentId}
-                  threadId={threadId}
-                  onSelectAgent={setSelectedAgentId}
-                />
-              ))}
-              {sections.working.directAgents.map((agent) => (
-                <AgentRow key={agent.id} agent={agent} onSelect={setSelectedAgentId} />
-              ))}
+              <SectionHeader
+                label="Working"
+                count={sections.workingCount}
+                open={workingOpen}
+                onToggle={() => setWorkingOpen((value) => !value)}
+              />
+              {workingOpen ? (
+                <>
+                  {sections.working.workflows.map((group) => (
+                    <WorkflowSection
+                      key={group.workflow.id}
+                      group={group}
+                      environmentId={environmentId}
+                      threadId={threadId}
+                      onSelectAgent={setSelectedAgentId}
+                    />
+                  ))}
+                  {sections.working.directAgents.map((agent) => (
+                    <AgentRow key={agent.id} agent={agent} onSelect={setSelectedAgentId} />
+                  ))}
+                </>
+              ) : null}
             </section>
           ) : null}
-          {sections.finishedCount > 0 || sections.clearedCount > 0 ? (
+          {sections.settledCount > 0 || sections.clearedCount > 0 ? (
             <section>
-              <div className="flex items-center gap-2 px-1.5 pt-1 text-[.65rem] font-medium uppercase tracking-wider text-muted-foreground">
-                <span>Finished ({sections.finishedCount})</span>
-                {sections.finishedCount > 0 ? (
+              <SectionHeader
+                label="Settled"
+                count={sections.settledCount}
+                open={settledOpen}
+                onToggle={() => setSettledOpen((value) => !value)}
+              >
+                {sections.settledCount > 0 ? (
                   <button
                     type="button"
-                    onClick={handleClearFinished}
-                    className="normal-case font-normal text-muted-foreground/70 hover:text-foreground"
+                    onClick={handleClearSettled}
+                    className="shrink-0 text-[.65rem] font-normal normal-case text-muted-foreground/70 hover:text-foreground"
                   >
                     Clear
                   </button>
@@ -600,24 +675,28 @@ export function AgentsPanel({
                   <button
                     type="button"
                     onClick={() => setClearedIds(new Set())}
-                    className="ml-auto normal-case font-normal text-muted-foreground/70 hover:text-foreground"
+                    className="shrink-0 text-[.65rem] font-normal normal-case text-muted-foreground/70 hover:text-foreground"
                   >
                     Show cleared ({sections.clearedCount})
                   </button>
                 ) : null}
-              </div>
-              {sections.finished.workflows.map((group) => (
-                <WorkflowSection
-                  key={group.workflow.id}
-                  group={group}
-                  environmentId={environmentId}
-                  threadId={threadId}
-                  onSelectAgent={setSelectedAgentId}
-                />
-              ))}
-              {sections.finished.directAgents.map((agent) => (
-                <AgentRow key={agent.id} agent={agent} onSelect={setSelectedAgentId} />
-              ))}
+              </SectionHeader>
+              {settledOpen ? (
+                <>
+                  {sections.settled.workflows.map((group) => (
+                    <WorkflowSection
+                      key={group.workflow.id}
+                      group={group}
+                      environmentId={environmentId}
+                      threadId={threadId}
+                      onSelectAgent={setSelectedAgentId}
+                    />
+                  ))}
+                  {sections.settled.directAgents.map((agent) => (
+                    <AgentRow key={agent.id} agent={agent} onSelect={setSelectedAgentId} />
+                  ))}
+                </>
+              ) : null}
             </section>
           ) : null}
         </div>

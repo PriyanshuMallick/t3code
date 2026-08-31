@@ -1,6 +1,6 @@
 /**
- * Working/Finished grouping for the Agents panel (frozen spec: Working =
- * pending/running/waiting; Finished = everything else, including idle).
+ * Working/Settled grouping for the Agents panel (frozen spec: Working =
+ * pending/running/waiting; Settled = everything else, including idle).
  *
  * A workflow group is one item for section purposes: its bucket follows the
  * coordinator's own status, never a mix of its members' statuses. Tradeoff:
@@ -23,16 +23,16 @@ export interface AgentPanelSectionContent {
 
 export interface AgentPanelSections {
   readonly working: AgentPanelSectionContent;
-  readonly finished: AgentPanelSectionContent;
+  readonly settled: AgentPanelSectionContent;
   readonly workingCount: number;
-  readonly finishedCount: number;
-  /** Items currently finished but hidden by a prior Clear click. */
+  readonly settledCount: number;
+  /** Items currently settled but hidden by a prior Clear click. */
   readonly clearedCount: number;
 }
 
 /**
- * Partitions the panel model into Working/Finished, then drops any
- * currently-finished item whose id is in clearedIds. Clearing is
+ * Partitions the panel model into Working/Settled, then drops any
+ * currently-settled item whose id is in clearedIds. Clearing is
  * presentation-only: callers own clearedIds and decide when to reset it.
  */
 export function groupAgentPanelSections(
@@ -42,36 +42,36 @@ export function groupAgentPanelSections(
   const workingWorkflows = model.workflows.filter((group) =>
     isActiveSubagentStatus(group.workflow.status),
   );
-  const finishedWorkflowsAll = model.workflows.filter(
+  const settledWorkflowsAll = model.workflows.filter(
     (group) => !isActiveSubagentStatus(group.workflow.status),
   );
   const workingDirect = model.directAgents.filter((agent) => isActiveSubagentStatus(agent.status));
-  const finishedDirectAll = model.directAgents.filter(
+  const settledDirectAll = model.directAgents.filter(
     (agent) => !isActiveSubagentStatus(agent.status),
   );
 
-  const finishedWorkflows = finishedWorkflowsAll.filter(
+  const settledWorkflows = settledWorkflowsAll.filter(
     (group) => !clearedIds.has(group.workflow.id),
   );
-  const finishedDirect = finishedDirectAll.filter((agent) => !clearedIds.has(agent.id));
+  const settledDirect = settledDirectAll.filter((agent) => !clearedIds.has(agent.id));
 
   const clearedCount =
-    finishedWorkflowsAll.length -
-    finishedWorkflows.length +
-    (finishedDirectAll.length - finishedDirect.length);
+    settledWorkflowsAll.length -
+    settledWorkflows.length +
+    (settledDirectAll.length - settledDirect.length);
 
   return {
     working: { workflows: workingWorkflows, directAgents: workingDirect },
-    finished: { workflows: finishedWorkflows, directAgents: finishedDirect },
+    settled: { workflows: settledWorkflows, directAgents: settledDirect },
     workingCount: workingWorkflows.length + workingDirect.length,
-    finishedCount: finishedWorkflows.length + finishedDirect.length,
+    settledCount: settledWorkflows.length + settledDirect.length,
     clearedCount,
   };
 }
 
-/** ids of every item currently in the Finished bucket, pre-clear-filter.
+/** ids of every item currently in the Settled bucket, pre-clear-filter.
  * Used to capture what a Clear click should hide. */
-export function finishedItemIds(model: AgentPanelModel): ReadonlySet<string> {
+export function settledItemIds(model: AgentPanelModel): ReadonlySet<string> {
   const ids = new Set<string>();
   for (const group of model.workflows) {
     if (!isActiveSubagentStatus(group.workflow.status)) ids.add(group.workflow.id);
@@ -84,7 +84,7 @@ export function finishedItemIds(model: AgentPanelModel): ReadonlySet<string> {
 
 /** ids of every item currently in the Working bucket. Used to prune stale
  * cleared ids: once a cleared item goes back to Working (reactivation), it
- * must reappear in Finished the next time it settles, not stay hidden
+ * must reappear in Settled the next time it settles, not stay hidden
  * forever. */
 export function workingItemIds(model: AgentPanelModel): ReadonlySet<string> {
   const ids = new Set<string>();

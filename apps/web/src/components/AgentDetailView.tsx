@@ -8,6 +8,13 @@
  * and a transcript that auto-follows to the bottom only while the agent is
  * still working — once it settles, scroll position stops moving under the
  * reader.
+ *
+ * Tool entries render with the exact expandable row from the main chat
+ * (PlainWorkEntryRow, from MessagesTimeline) instead of a rebuilt one: full
+ * input/output detail lives in agent-attributed tool activities
+ * (payload.agentId), which deriveAgentToolWorkLogEntries turns into the same
+ * WorkLogEntry shape the parent timeline uses. Text/thinking notes come from
+ * the agent's own transcript fold and interleave by timestamp.
  */
 import {
   isActiveSubagentStatus,
@@ -15,8 +22,9 @@ import {
   type SubagentTranscriptEntry,
 } from "@t3tools/client-runtime/state/subagentRuntime";
 import { formatSubagentModelLabel } from "@t3tools/client-runtime/state/subagentRuntime";
+import type { OrchestrationThreadActivity } from "@t3tools/contracts";
 import { ArrowLeft, ChevronDown, ChevronRight } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
   AgentElapsed,
@@ -25,9 +33,11 @@ import {
   subagentRoleLabel,
   subagentUsageMetrics,
 } from "~/components/agentPanelPrimitives";
+import { PlainWorkEntryRow } from "~/components/chat/MessagesTimeline";
 import { Button } from "~/components/ui/button";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { cn } from "~/lib/utils";
+import { deriveAgentToolWorkLogEntries, type WorkLogEntry } from "~/session-logic";
 
 function SpawnPromptSection({ prompt }: { prompt: string }) {
   const [open, setOpen] = useState(false);
@@ -55,43 +65,84 @@ function SpawnPromptSection({ prompt }: { prompt: string }) {
   );
 }
 
-function TranscriptEntryRow({ entry }: { entry: SubagentTranscriptEntry }) {
-  if (entry.kind === "thinking") {
-    return <p className="whitespace-pre-wrap text-xs italic text-muted-foreground">{entry.text}</p>;
+function NoteRow({ note }: { note: SubagentTranscriptEntry }) {
+  if (note.kind === "thinking") {
+    return <p className="whitespace-pre-wrap text-xs italic text-muted-foreground">{note.text}</p>;
   }
-  if (entry.kind === "tool") {
-    return (
-      <p className="whitespace-pre-wrap font-mono text-[.7rem] text-muted-foreground">
-        ▸ {entry.text}
-      </p>
-    );
-  }
-  return <p className="whitespace-pre-wrap text-sm text-foreground">{entry.text}</p>;
+  return <p className="whitespace-pre-wrap text-sm text-foreground">{note.text}</p>;
+}
+
+type TranscriptItem =
+  | { readonly at: string; readonly kind: "note"; readonly note: SubagentTranscriptEntry }
+  | { readonly at: string; readonly kind: "tool"; readonly workEntry: WorkLogEntry };
+
+function isNoteEntry(
+  entry: SubagentTranscriptEntry,
+): entry is SubagentTranscriptEntry & { kind: "text" | "thinking" } {
+  return entry.kind !== "tool";
 }
 
 /** Newest entry at the bottom; auto-follows only while the agent is live so a
  * settled transcript never jumps under a reader who scrolled up to read it. */
-function AgentTranscript({ agent }: { agent: RuntimeSubagent }) {
+function AgentTranscript({
+  agent,
+  threadActivities,
+  workspaceRoot,
+}: {
+  agent: RuntimeSubagent;
+  threadActivities: ReadonlyArray<OrchestrationThreadActivity>;
+  workspaceRoot: string | undefined;
+}) {
   const bottomRef = useRef<HTMLDivElement>(null);
   const live = isActiveSubagentStatus(agent.status);
-  const entryCount = agent.transcript.length;
+
+  const toolEntries = useMemo(
+    () => deriveAgentToolWorkLogEntries(threadActivities, agent.id),
+    [threadActivities, agent.id],
+  );
+  const items = useMemo<TranscriptItem[]>(() => {
+    const notes: TranscriptItem[] = agent.transcript
+      .filter(isNoteEntry)
+      .map((note) => ({ at: note.at, kind: "note", note }));
+    const tools: TranscriptItem[] = toolEntries.map((workEntry) => ({
+      at: workEntry.createdAt,
+      kind: "tool",
+      workEntry,
+    }));
+    return [...notes, ...tools].sort((a, b) => a.at.localeCompare(b.at));
+  }, [agent.transcript, toolEntries]);
 
   useEffect(() => {
     if (live) {
       bottomRef.current?.scrollIntoView({ block: "end" });
     }
-  }, [entryCount, live]);
+  }, [items.length, live]);
 
-  if (agent.transcript.length === 0) {
-    return <p className="px-2 py-3 text-xs text-muted-foreground">No transcript yet.</p>;
+  if (items.length === 0) {
+    // Old threads predate this feature: prompt is null and nothing was ever
+    // captured, which reads differently from a fresh agent still working.
+    return (
+      <p className="px-2 py-3 text-xs text-muted-foreground">
+        {agent.prompt === null ? "No transcript captured." : "No transcript yet."}
+      </p>
+    );
   }
 
   return (
     <ScrollArea className="min-h-0 flex-1">
       <div className="flex flex-col gap-2 p-2">
-        {agent.transcript.map((entry, index) => (
-          <TranscriptEntryRow key={`${entry.at}_${index}`} entry={entry} />
-        ))}
+        {items.map((item, index) =>
+          item.kind === "note" ? (
+            <NoteRow key={`note_${item.at}_${index}`} note={item.note} />
+          ) : (
+            <PlainWorkEntryRow
+              key={item.workEntry.id}
+              workEntry={item.workEntry}
+              workspaceRoot={workspaceRoot}
+              isExpandedToolGroupEntry={false}
+            />
+          ),
+        )}
         <div ref={bottomRef} />
       </div>
     </ScrollArea>
@@ -100,15 +151,26 @@ function AgentTranscript({ agent }: { agent: RuntimeSubagent }) {
 
 export function AgentDetailView({
   agent,
+  threadActivities,
+  workspaceRoot,
   onBack,
+  onStop,
 }: {
   agent: RuntimeSubagent;
+  threadActivities: ReadonlyArray<OrchestrationThreadActivity>;
+  workspaceRoot: string | undefined;
   onBack: () => void;
+  onStop?: (() => void) | undefined;
 }) {
   const visuals = STATUS_VISUALS[agent.status];
   const role = subagentRoleLabel(agent);
   const modelLabel = formatSubagentModelLabel(agent.model, agent.effort);
   const metrics = subagentUsageMetrics(agent);
+  const isWorking = isActiveSubagentStatus(agent.status);
+  const [isStopping, setIsStopping] = useState(false);
+  useEffect(() => {
+    if (!isWorking) setIsStopping(false);
+  }, [isWorking]);
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -118,6 +180,20 @@ export function AgentDetailView({
         </Button>
         <StatusDot status={agent.status} />
         <span className="min-w-0 truncate text-sm font-medium">{agent.title}</span>
+        {isWorking && onStop ? (
+          <Button
+            size="xs"
+            variant="ghost-muted"
+            className="ml-auto shrink-0"
+            disabled={isStopping}
+            onClick={() => {
+              setIsStopping(true);
+              onStop();
+            }}
+          >
+            {isStopping ? "Stopping..." : "Stop"}
+          </Button>
+        ) : null}
       </header>
       <div className="flex flex-col gap-1.5 border-b border-border/60 px-3 py-2">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -152,7 +228,7 @@ export function AgentDetailView({
           <SpawnPromptSection prompt={agent.prompt} />
         </div>
       ) : null}
-      <AgentTranscript agent={agent} />
+      <AgentTranscript agent={agent} threadActivities={threadActivities} workspaceRoot={workspaceRoot} />
     </div>
   );
 }

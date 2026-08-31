@@ -6,7 +6,7 @@ import type {
 } from "@t3tools/client-runtime/state/subagentRuntime";
 import { describe, expect, it } from "vite-plus/test";
 
-import { finishedItemIds, groupAgentPanelSections, workingItemIds } from "./agentPanelSections";
+import { settledItemIds, groupAgentPanelSections, workingItemIds } from "./agentPanelSections";
 
 function agent(id: string, status: RuntimeSubagentStatus): RuntimeSubagent {
   return {
@@ -35,6 +35,7 @@ function agent(id: string, status: RuntimeSubagentStatus): RuntimeSubagent {
     recentActivity: [],
     prompt: null,
     transcript: [],
+    background: false,
     firstSeenAt: "2026-01-01T00:00:00.000Z",
     startedAt: null,
     completedAt: null,
@@ -68,7 +69,7 @@ function model(
 }
 
 describe("groupAgentPanelSections", () => {
-  it("buckets pending/running/waiting as Working and everything else (incl. idle) as Finished", () => {
+  it("buckets pending/running/waiting as Working and everything else (incl. idle) as Settled", () => {
     const m = model(
       [],
       [
@@ -88,7 +89,7 @@ describe("groupAgentPanelSections", () => {
       "running",
       "waiting",
     ]);
-    expect(sections.finished.directAgents.map((a) => a.id)).toEqual([
+    expect(sections.settled.directAgents.map((a) => a.id)).toEqual([
       "idle",
       "completed",
       "failed",
@@ -96,7 +97,7 @@ describe("groupAgentPanelSections", () => {
       "interrupted",
     ]);
     expect(sections.workingCount).toBe(3);
-    expect(sections.finishedCount).toBe(5);
+    expect(sections.settledCount).toBe(5);
     expect(sections.clearedCount).toBe(0);
   });
 
@@ -106,7 +107,7 @@ describe("groupAgentPanelSections", () => {
     const m = model([liveWorkflow, settledWorkflow], []);
     const sections = groupAgentPanelSections(m, new Set());
     expect(sections.working.workflows.map((g) => g.workflow.id)).toEqual(["wf-live"]);
-    expect(sections.finished.workflows.map((g) => g.workflow.id)).toEqual(["wf-done"]);
+    expect(sections.settled.workflows.map((g) => g.workflow.id)).toEqual(["wf-done"]);
   });
 
   it("preserves stable order within each section", () => {
@@ -118,36 +119,36 @@ describe("groupAgentPanelSections", () => {
     expect(sections.working.directAgents.map((a) => a.id)).toEqual(["b", "a"]);
   });
 
-  it("Clear hides currently-finished items and reports a cleared count", () => {
+  it("Clear hides currently-settled items and reports a cleared count", () => {
     const m = model(
       [],
       [agent("live", "running"), agent("done-1", "completed"), agent("done-2", "failed")],
     );
-    const cleared = finishedItemIds(m);
+    const cleared = settledItemIds(m);
     const sections = groupAgentPanelSections(m, cleared);
-    expect(sections.finished.directAgents).toEqual([]);
-    expect(sections.finishedCount).toBe(0);
+    expect(sections.settled.directAgents).toEqual([]);
+    expect(sections.settledCount).toBe(0);
     expect(sections.clearedCount).toBe(2);
     // Working is untouched by clearing.
     expect(sections.working.directAgents.map((a) => a.id)).toEqual(["live"]);
   });
 
-  it("an item finishing after a Clear click is not hidden", () => {
+  it("an item settling after a Clear click is not hidden", () => {
     const before = model([], [agent("done-1", "completed"), agent("still-running", "running")]);
-    const cleared = finishedItemIds(before);
+    const cleared = settledItemIds(before);
 
     const after = model(
       [],
       [agent("done-1", "completed"), agent("still-running", "completed")],
     );
     const sections = groupAgentPanelSections(after, cleared);
-    expect(sections.finished.directAgents.map((a) => a.id)).toEqual(["still-running"]);
+    expect(sections.settled.directAgents.map((a) => a.id)).toEqual(["still-running"]);
     expect(sections.clearedCount).toBe(1);
   });
 
   it("workingItemIds identifies items to prune from a stale cleared set on reactivation", () => {
     const reactivated = model([], [agent("re-run", "running")]);
     expect(workingItemIds(reactivated).has("re-run")).toBe(true);
-    expect(finishedItemIds(reactivated).has("re-run")).toBe(false);
+    expect(settledItemIds(reactivated).has("re-run")).toBe(false);
   });
 });

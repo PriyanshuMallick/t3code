@@ -2532,7 +2532,9 @@ const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: {
   );
 });
 
-const PlainWorkEntryRow = memo(function PlainWorkEntryRow(props: {
+/** Exported for reuse by AgentDetailView: the Agents panel transcript wants
+ * the exact same expandable tool-row experience, not a rebuilt one. */
+export const PlainWorkEntryRow = memo(function PlainWorkEntryRow(props: {
   workEntry: TimelineWorkEntry;
   workspaceRoot: string | undefined;
   isExpandedToolGroupEntry: boolean;

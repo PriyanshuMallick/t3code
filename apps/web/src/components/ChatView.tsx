@@ -19,6 +19,7 @@ import {
   type KeybindingCommand,
   OrchestrationThreadActivity,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
+  RuntimeTaskId,
   ProviderInteractionMode,
   ProviderDriverKind,
   RuntimeMode,
@@ -1321,6 +1322,9 @@ function ChatViewContent(props: ChatViewProps) {
     reportFailure: false,
   });
   const interruptThreadTurn = useAtomCommand(threadEnvironment.interruptTurn, {
+    reportFailure: false,
+  });
+  const stopThreadTask = useAtomCommand(threadEnvironment.stopTask, {
     reportFailure: false,
   });
   const respondToThreadApproval = useAtomCommand(threadEnvironment.respondToApproval, {
@@ -4867,6 +4871,26 @@ function ChatViewContent(props: ChatViewProps) {
       }
     }
   }, [activeThread, environmentId, interruptThreadTurn, setThreadError]);
+  // Same dispatch path as handleStopBackgroundWork, scoped to one agent's
+  // task id instead of the whole session. No confirmation dialog, matching
+  // turn interrupt: stopping an agent is reversible-ish (it can be respawned).
+  const handleStopAgentTask = useCallback(
+    async (taskId: string) => {
+      if (!activeThread) return;
+      const result = await stopThreadTask({
+        environmentId,
+        input: { threadId: activeThread.id, taskId: RuntimeTaskId.make(taskId) },
+      });
+      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        setThreadError(
+          activeThread.id,
+          error instanceof Error ? error.message : "Failed to stop the agent.",
+        );
+      }
+    },
+    [activeThread, environmentId, stopThreadTask, setThreadError],
+  );
   const backgroundLivenessBannerItem = useMemo<ComposerBannerStackItem | null>(() => {
     if (activeBackgroundLiveness === null || !activeThread) {
       return null;
@@ -7078,6 +7102,9 @@ function ChatViewContent(props: ChatViewProps) {
         model={agentPanelModel}
         environmentId={activeThreadRef?.environmentId ?? null}
         threadId={activeThreadRef?.threadId ?? null}
+        threadActivities={threadActivities}
+        workspaceRoot={activeWorkspaceRoot}
+        onStopAgent={(taskId) => void handleStopAgentTask(taskId)}
       />
     ) : (activeRightPanelSurface?.kind === "files" || activeRightPanelSurface?.kind === "file") &&
       activeProject &&
