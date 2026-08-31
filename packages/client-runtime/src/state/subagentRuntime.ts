@@ -92,6 +92,9 @@ export interface RuntimeSubagent {
   /** Full narration feed (text/thinking/tool), capped at
    * TRANSCRIPT_MAX_ENTRIES. Survives reactivation, mirroring recentActivity. */
   readonly transcript: ReadonlyArray<SubagentTranscriptEntry>;
+  /** True when the task is agentKind "background" (shells, monitors) rather
+   * than a real agent; joins the roster same as any other agent. */
+  readonly background: boolean;
   /** First retained observation, used as the roster's stable display order. */
   readonly firstSeenAt: string;
   readonly startedAt: string | null;
@@ -122,15 +125,20 @@ const ROSTER_LIMIT = 100;
 const TRANSCRIPT_MAX_ENTRIES = 200;
 
 /**
- * True when this activity's payload does NOT belong on the Agents surface.
- * Classification happens exactly once, server-side at ingestion
- * (classifyTaskAgentKind → the persisted agentKind stamp); the client only
- * reads it. Rows without a stamp — legacy threads, pre-stamp servers — are
- * background by definition: they render in the ordinary work log, exactly
- * as they did before this feature existed.
+ * True when the persisted agentKind stamp is not "agent" (background or
+ * unstamped). Used by callers outside the fold (timeline/work-log
+ * classification); the fold's own roster admission uses
+ * isUnclassifiedTaskActivity below, since background-stamped rows now join
+ * the roster (see RuntimeSubagent.background).
  */
 export function isBackgroundTaskActivity(payload: Record<string, unknown>): boolean {
   return payload.agentKind !== "agent";
+}
+
+/** True only when there's no agentKind stamp at all (legacy rows, pre-stamp
+ * servers) — these still can't join the roster. */
+function isUnclassifiedTaskActivity(payload: Record<string, unknown>): boolean {
+  return payload.agentKind !== "agent" && payload.agentKind !== "background";
 }
 
 function bounded(value: string): string {
@@ -273,6 +281,7 @@ interface MutableAgent {
   recentActivity: ReadonlyArray<SubagentActivityEntry>;
   prompt: string | null;
   transcript: ReadonlyArray<SubagentTranscriptEntry>;
+  background: boolean;
   firstSeenAt: string;
   startedAt: string | null;
   completedAt: string | null;
@@ -329,6 +338,7 @@ function getOrCreate(
     recentActivity: [],
     prompt: null,
     transcript: [],
+    background: payload.agentKind === "background",
     firstSeenAt: at,
     startedAt: null,
     completedAt: null,
@@ -499,24 +509,30 @@ export function foldSubagentActivities(
       case "task.started": {
         const taskId = asString(payload.taskId);
         if (!taskId) break;
-        // Only real agents join the roster. Shells, monitors, and plan-mode
-        // tasks are background work — they render in the ordinary work log,
-        // not the Agents surface (a "Run 12s stall" shell is not a subagent).
-        if (isBackgroundTaskActivity(payload)) break;
+        // Unstamped legacy rows can't be classified and stay out of the
+        // roster; background-stamped rows (shells, monitors) now join it —
+        // see RuntimeSubagent.background.
+        if (isUnclassifiedTaskActivity(payload)) break;
         const agent = getOrCreate(agents, taskId, payload, at);
         fillMetadata(agent, payload);
-        // Order-robustness: a start row arriving after a terminal state is a
-        // late/out-of-order delivery and only fills metadata — it must not
-        // reopen the run. Reactivation comes exclusively from explicit
-        // status transitions (task.updated / progress status). Guard on the
-        // status itself, not activationCount: a task first seen via a
-        // terminal task.updated has zero activations but is still settled
-        // (review finding: a late start reopened a failed child).
+        // Order-robustness: a start row at or before completedAt is
+        // late/out-of-order delivery and only fills metadata. A start row
+        // strictly after completedAt is a real reactivation — Claude reuses
+        // task ids on resume. Guard on status, not activationCount: a task
+        // first seen via a terminal task.updated has zero activations but is
+        // still settled (review finding: a late start reopened a failed
+        // child).
         if (agent.activationCount === 0 && !isTerminalSubagentStatus(agent.status)) {
           agent.activationCount = 1;
           agent.startedAt = agent.startedAt ?? at;
           agent.status = "running";
         } else if (agent.status === "idle") {
+          applyStatus(agent, "running", at);
+        } else if (
+          isTerminalSubagentStatus(agent.status) &&
+          agent.completedAt !== null &&
+          at > agent.completedAt
+        ) {
           applyStatus(agent, "running", at);
         }
         const detail = asString(payload.detail);
@@ -536,7 +552,7 @@ export function foldSubagentActivities(
         // cases: a note can arrive before task.started (start row aged out,
         // or plain out-of-order delivery) and must still create the agent
         // skeleton (completion can create an agent — same rule here).
-        if (!agents.has(taskId) && isBackgroundTaskActivity(payload)) break;
+        if (!agents.has(taskId) && isUnclassifiedTaskActivity(payload)) break;
         const agent = getOrCreate(agents, taskId, payload, at);
         fillMetadata(agent, payload);
         if (agent.activationCount === 0) agent.activationCount = 1;
@@ -555,7 +571,7 @@ export function foldSubagentActivities(
         // rows often carry only taskId+status, no marker fields) inherit the
         // first row's classification instead of being re-judged.
         const existed = agents.has(taskId);
-        if (!existed && isBackgroundTaskActivity(payload)) break;
+        if (!existed && isUnclassifiedTaskActivity(payload)) break;
         const agent = getOrCreate(agents, taskId, payload, at);
         fillMetadata(agent, payload);
         if (agent.activationCount === 0) agent.activationCount = 1;
@@ -594,7 +610,7 @@ export function foldSubagentActivities(
         // Membership is sticky per taskId: rows after the first (terminal
         // rows often carry only taskId+status, no marker fields) inherit the
         // first row's classification instead of being re-judged.
-        if (!agents.has(taskId) && isBackgroundTaskActivity(payload)) break;
+        if (!agents.has(taskId) && isUnclassifiedTaskActivity(payload)) break;
         const agent = getOrCreate(agents, taskId, payload, at);
         fillMetadata(agent, payload);
         // A task first seen via task.updated (start row aged out) has run at
@@ -622,7 +638,7 @@ export function foldSubagentActivities(
         // Membership is sticky per taskId: rows after the first (terminal
         // rows often carry only taskId+status, no marker fields) inherit the
         // first row's classification instead of being re-judged.
-        if (!agents.has(taskId) && isBackgroundTaskActivity(payload)) break;
+        if (!agents.has(taskId) && isUnclassifiedTaskActivity(payload)) break;
         const agent = getOrCreate(agents, taskId, payload, at);
         fillMetadata(agent, payload);
         if (agent.activationCount === 0) agent.activationCount = 1;

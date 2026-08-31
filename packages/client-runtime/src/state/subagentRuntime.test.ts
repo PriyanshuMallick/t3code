@@ -112,13 +112,17 @@ describe("foldSubagentActivities", () => {
 
   it("completion before start stays terminal; a late start only fills metadata", () => {
     const agents = fold([
-      activity("task.completed", {
-        taskId: "task-2",
-        status: "failed",
-        summary: "boom",
-        role: "fixer",
-      }),
-      activity("task.started", { taskId: "task-2", title: "Late metadata", role: "fixer" }),
+      activity(
+        "task.completed",
+        { taskId: "task-2", status: "failed", summary: "boom", role: "fixer" },
+        "2026-08-01T11:00:00.000Z",
+      ),
+      // createdAt at or before completedAt: late delivery, not a resume.
+      activity(
+        "task.started",
+        { taskId: "task-2", title: "Late metadata", role: "fixer" },
+        "2026-08-01T11:00:00.000Z",
+      ),
     ]);
     expect(agents).toHaveLength(1);
     const agent = agents[0]!;
@@ -258,9 +262,10 @@ describe("foldSubagentActivities", () => {
     expect(new Set(summaries).size).toBe(summaries.length);
   });
 
-  it("plan tasks are not agents", () => {
+  it("plan tasks join the roster as background, not a real agent", () => {
     const agents = fold([activity("task.started", { taskId: "plan-1", taskType: "plan" })]);
-    expect(agents).toHaveLength(0);
+    expect(agents).toHaveLength(1);
+    expect(agents[0]!.background).toBe(true);
   });
 
   it("workflow members key by stable slot and attach to their coordinator", () => {
@@ -760,15 +765,36 @@ describe("model and effort attribution", () => {
   });
 });
 
-describe("background task exclusion", () => {
-  it("shells and monitors never join the roster (from any lifecycle row)", () => {
+describe("background tasks", () => {
+  it("shells and monitors join the roster as background:true (from any lifecycle row)", () => {
     const agents = fold([
       activity("task.started", { taskId: "shell-1", taskType: "shell", title: "Run 12s stall" }),
       activity("task.progress", { taskId: "shell-2", taskType: "shell", title: "Run stall" }),
       activity("task.completed", { taskId: "mon-1", taskType: "monitor", status: "completed" }),
       activity("task.started", { taskId: "agent-1", taskType: "subagent", title: "Real agent" }),
     ]);
-    expect(agents.map((agent) => agent.id)).toEqual(["agent-1"]);
+    const byId = new Map(agents.map((agent) => [agent.id, agent]));
+    expect(agents.map((agent) => agent.id).toSorted()).toEqual([
+      "agent-1",
+      "mon-1",
+      "shell-1",
+      "shell-2",
+    ]);
+    expect(byId.get("shell-1")?.background).toBe(true);
+    expect(byId.get("shell-2")?.background).toBe(true);
+    expect(byId.get("mon-1")?.background).toBe(true);
+    expect(byId.get("agent-1")?.background).toBe(false);
+  });
+
+  it("a background task.started creates a roster row that settles via task.completed", () => {
+    const agents = fold([
+      activity("task.started", { taskId: "shell-3", taskType: "shell", title: "Run build" }),
+      activity("task.completed", { taskId: "shell-3", status: "completed", summary: "build ok" }),
+    ]);
+    const agent = agents[0]!;
+    expect(agent.background).toBe(true);
+    expect(agent.status).toBe("completed");
+    expect(agent.result).toBe("build ok");
   });
 
   it("rows without a taskType stay in the roster (workflow members, Codex children)", () => {
@@ -776,11 +802,12 @@ describe("background task exclusion", () => {
       activity("task.progress", { taskId: "wf-1:wf:0", status: "running", parentAgentId: "wf-1" }),
     ]);
     expect(agents).toHaveLength(1);
+    expect(agents[0]!.background).toBe(false);
   });
 
   it("the server stamp is the only classifier: no stamp means no roster row", () => {
     const agents = fold([
-      // Stamped background: agent-looking fields don't matter.
+      // Stamped background: joins the roster as background:true.
       activity("task.started", {
         taskId: "bg-1",
         agentKind: "background",
@@ -794,7 +821,8 @@ describe("background task exclusion", () => {
       legacyActivity("task.started", { taskId: "old-task", detail: "tailing logs" }),
       legacyActivity("task.progress", { taskId: "old-task", summary: "still tailing" }),
     ]);
-    expect(agents.map((agent) => agent.id)).toEqual(["ag-1"]);
+    expect(agents.map((agent) => agent.id).toSorted()).toEqual(["ag-1", "bg-1"]);
+    expect(agents.find((agent) => agent.id === "bg-1")?.background).toBe(true);
   });
 
   it("membership is sticky: a stampless later row still reaches a known agent", () => {
@@ -840,8 +868,17 @@ describe("terminal robustness", () => {
 
   it("a late start after a terminal task.updated does not reopen the run", () => {
     const agents = fold([
-      activity("task.updated", { taskId: "t1", status: "failed", role: "worker" }),
-      activity("task.started", { taskId: "t1", taskType: "local_agent", title: "Late" }),
+      activity(
+        "task.updated",
+        { taskId: "t1", status: "failed", role: "worker" },
+        "2026-08-01T11:00:00.000Z",
+      ),
+      // createdAt at or before completedAt: late delivery, not a resume.
+      activity(
+        "task.started",
+        { taskId: "t1", taskType: "local_agent", title: "Late" },
+        "2026-08-01T11:00:00.000Z",
+      ),
     ]);
     expect(agents).toHaveLength(1);
     expect(agents[0]!.status).toBe("failed");
@@ -920,6 +957,54 @@ describe("terminal robustness", () => {
       }),
     ]);
     expect(agents[0]!.activationCount).toBe(2);
+  });
+});
+
+describe("task.started reactivation across the terminal boundary", () => {
+  it("a task.started strictly after completedAt reopens a terminal agent", () => {
+    const agents = fold([
+      activity(
+        "task.started",
+        { taskId: "resume-1", taskType: "local_agent", title: "First run" },
+        "2026-08-01T10:00:00.000Z",
+      ),
+      activity(
+        "task.completed",
+        { taskId: "resume-1", status: "completed", summary: "run 1 done" },
+        "2026-08-01T10:05:00.000Z",
+      ),
+      // Claude reuses task ids on resume: a later task.started reopens it.
+      activity(
+        "task.started",
+        { taskId: "resume-1", taskType: "local_agent", title: "Second run" },
+        "2026-08-01T10:10:00.000Z",
+      ),
+    ]);
+    const agent = agents[0]!;
+    expect(agent.status).toBe("running");
+    expect(agent.activationCount).toBe(2);
+    expect(agent.result).toBeNull();
+    expect(agent.completedAt).toBeNull();
+  });
+
+  it("a task.started at or before completedAt stays metadata-only (late delivery)", () => {
+    const agents = fold([
+      activity(
+        "task.completed",
+        { taskId: "resume-2", status: "completed", summary: "run 1 done" },
+        "2026-08-01T10:05:00.000Z",
+      ),
+      activity(
+        "task.started",
+        { taskId: "resume-2", taskType: "local_agent", title: "Late metadata" },
+        "2026-08-01T10:05:00.000Z",
+      ),
+    ]);
+    const agent = agents[0]!;
+    expect(agent.status).toBe("completed");
+    expect(agent.title).toBe("Late metadata");
+    expect(agent.result).toBe("run 1 done");
+    expect(agent.completedAt).toBe("2026-08-01T10:05:00.000Z");
   });
 });
 
@@ -1008,7 +1093,7 @@ describe("task type classification is a denylist", () => {
 });
 
 describe("nested agents vs subagent shells", () => {
-  it("a nested agent (agentId + agent taskType) stays in the roster; its shells do not", () => {
+  it("a nested agent (agentId + agent taskType) is a normal roster agent; its shells join as background", () => {
     const agents = fold([
       activity("task.started", {
         taskId: "nested-1",
@@ -1023,6 +1108,9 @@ describe("nested agents vs subagent shells", () => {
         title: "Nested sleep",
       }),
     ]);
-    expect(agents.map((agent) => agent.id)).toEqual(["nested-1"]);
+    const byId = new Map(agents.map((agent) => [agent.id, agent]));
+    expect(agents.map((agent) => agent.id).toSorted()).toEqual(["nested-1", "shell-1"]);
+    expect(byId.get("nested-1")?.background).toBe(false);
+    expect(byId.get("shell-1")?.background).toBe(true);
   });
 });
