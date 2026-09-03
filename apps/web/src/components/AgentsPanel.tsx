@@ -114,8 +114,8 @@ function AgentCard({
         }
       }}
       className={cn(
-        "flex h-[4.75rem] w-full cursor-pointer flex-col justify-between gap-1 rounded-lg px-2.5 py-2 text-left",
-        working ? "bg-muted/50 hover:bg-muted/70" : "bg-muted/20 hover:bg-muted/30",
+        "flex h-[4.75rem] w-full cursor-pointer flex-col justify-between gap-1 rounded-xl border border-border/60 px-3 py-2 text-left",
+        working ? "bg-muted hover:bg-muted/80" : "bg-muted/50 hover:bg-muted/70",
       )}
     >
       <div className="flex min-w-0 items-center gap-1.5">
