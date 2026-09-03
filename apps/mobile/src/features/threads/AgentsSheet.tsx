@@ -11,9 +11,11 @@ import {
   foldSubagentActivities,
   formatSubagentModelLabel,
   formatSubagentTokenCount,
+  isActiveSubagentStatus,
   type RuntimeSubagent,
   type RuntimeSubagentStatus,
 } from "@t3tools/client-runtime/state/subagentRuntime";
+import { EnvironmentId, RuntimeTaskId, ThreadId } from "@t3tools/contracts";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useMemo, useState } from "react";
 import { FlatList, Platform, Pressable, View } from "react-native";
@@ -24,7 +26,13 @@ import { AppText as Text } from "../../components/AppText";
 import { EmptyState } from "../../components/EmptyState";
 import { SymbolView } from "../../components/AppSymbol";
 import { cn } from "../../lib/cn";
-import { flattenAgentPanelRoster, groupAgentPanelRoster } from "../../lib/agent-panel-grouping";
+import {
+  flattenAgentPanelRoster,
+  groupAgentPanelRoster,
+  isSettledSubagentStatus,
+} from "../../lib/agent-panel-grouping";
+import { threadEnvironment } from "../../state/threads";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { formatAgentElapsed } from "./agent-elapsed";
 import { useSelectedThreadDetail } from "../../state/use-thread-detail";
 import { useThreadSelection } from "../../state/use-thread-selection";
@@ -131,9 +139,14 @@ function SettledSectionHeader(props: {
   );
 }
 
-function AgentRosterRow(props: { readonly agent: RuntimeSubagent; readonly onPress: () => void }) {
+function AgentRosterRow(props: {
+  readonly agent: RuntimeSubagent;
+  readonly onPress: () => void;
+  readonly onStop: () => void;
+}) {
   const { agent } = props;
-  const modelLabel = formatSubagentModelLabel(agent.model, agent.effort);
+  const settled = isSettledSubagentStatus(agent.status);
+  const modelLabel = formatSubagentModelLabel(agent.model, agent.effort) ?? "Agent";
   const role =
     agent.role?.trim().toLocaleLowerCase() === agent.title.trim().toLocaleLowerCase()
       ? null
@@ -142,20 +155,29 @@ function AgentRosterRow(props: { readonly agent: RuntimeSubagent; readonly onPre
   const elapsed = agent.startedAt
     ? formatAgentElapsed(agent.startedAt, agent.status === "running" || agent.status === "waiting" ? null : agent.completedAt)
     : null;
-  const metadata = [
-    modelLabel,
-    agent.usage ? `${formatSubagentTokenCount(agent.usage.totalTokens)} tok` : null,
-    elapsed,
-  ].filter((value): value is string => value !== null);
+  const subline = [modelLabel, STATUS_LABEL[agent.status], elapsed]
+    .filter((value): value is string => value !== null)
+    .join(" · ");
+  const metrics = [
+    agent.usage ? `${formatSubagentTokenCount(agent.usage.totalTokens)} tokens` : null,
+    agent.usage?.toolUses !== undefined ? `${agent.usage.toolUses} tool uses` : null,
+    activity,
+  ]
+    .filter((value): value is string => value !== null)
+    .join(" · ");
+  const canStop = isActiveSubagentStatus(agent.status);
 
   return (
     <Pressable
       onPress={props.onPress}
-      className="flex-row items-center gap-3 rounded-[16px] border border-border bg-card px-3 py-3 active:opacity-70"
+      className={cn(
+        "flex-row items-center gap-3 rounded-[16px] border border-border bg-card px-3 py-3 active:opacity-70",
+        settled && "opacity-70",
+      )}
     >
       <View className={cn("mt-1.5 size-2 shrink-0 rounded-full", STATUS_DOT_CLASS[agent.status])} />
       <View className="min-w-0 flex-1 gap-0.5">
-        <View className="flex-row items-baseline gap-2">
+        <View className="flex-row items-center gap-2">
           {agent.background ? (
             <SymbolView
               name={{ ios: "terminal", android: "terminal" }}
@@ -172,13 +194,25 @@ function AgentRosterRow(props: { readonly agent: RuntimeSubagent; readonly onPre
               {role}
             </Text>
           ) : null}
+          {canStop ? (
+            <Pressable
+              onPress={(event) => {
+                event.stopPropagation();
+                props.onStop();
+              }}
+              hitSlop={8}
+              className="ml-auto shrink-0 rounded-full border border-border px-2.5 py-1 active:opacity-70"
+            >
+              <Text className="text-foreground-secondary text-2xs font-t3-bold">Stop</Text>
+            </Pressable>
+          ) : null}
         </View>
         <Text className="text-foreground-secondary text-xs" numberOfLines={1}>
-          {activity ?? STATUS_LABEL[agent.status]}
+          {subline}
         </Text>
-        {metadata.length > 0 ? (
+        {metrics.length > 0 ? (
           <Text className="text-foreground-muted text-2xs" numberOfLines={1}>
-            {metadata.join(" · ")}
+            {metrics}
           </Text>
         ) : null}
       </View>
@@ -204,6 +238,7 @@ export function AgentsSheet(props: AgentsSheetProps) {
   const selectedThreadDetail = useSelectedThreadDetail();
   const environmentId = props.route.params.environmentId;
   const threadId = props.route.params.threadId;
+  const stopAgentTask = useAtomCommand(threadEnvironment.stopTask, "agent task stop");
 
   const model = useMemo(() => {
     if (!selectedThreadDetail) {
@@ -229,6 +264,11 @@ export function AgentsSheet(props: AgentsSheetProps) {
   const openAgent = (agentId: string) => {
     navigation.navigate("ThreadAgentDetail", { environmentId, threadId, agentId });
   };
+  const stopAgent = (agentId: string) =>
+    stopAgentTask({
+      environmentId: EnvironmentId.make(environmentId),
+      input: { threadId: ThreadId.make(threadId), taskId: RuntimeTaskId.make(agentId) },
+    });
 
   const listData: ReadonlyArray<RosterListItem> = [
     ...(sections.working.length > 0
@@ -298,7 +338,13 @@ export function AgentsSheet(props: AgentsSheetProps) {
                 />
               );
             }
-            return <AgentRosterRow agent={item.agent} onPress={() => openAgent(item.agent.id)} />;
+            return (
+              <AgentRosterRow
+                agent={item.agent}
+                onPress={() => openAgent(item.agent.id)}
+                onStop={() => stopAgent(item.agent.id)}
+              />
+            );
           }}
         />
       )}

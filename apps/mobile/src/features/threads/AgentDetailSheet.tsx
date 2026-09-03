@@ -26,6 +26,12 @@ import { EmptyState } from "../../components/EmptyState";
 import { SymbolView } from "../../components/AppSymbol";
 import { cn } from "../../lib/cn";
 import { flattenAgentPanelRoster, isSettledSubagentStatus } from "../../lib/agent-panel-grouping";
+import {
+  hasNativeSelectableMarkdownText,
+  Markdown,
+  SelectableMarkdownText,
+  useMarkdownPreviewStyles,
+} from "../../lib/useMarkdownPreviewStyles";
 import { deriveAgentToolActivities, type ThreadFeedActivity } from "../../lib/threadActivity";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -84,16 +90,25 @@ function buildDetailRows(
 
 function TranscriptNoteRow(props: { readonly entry: SubagentTranscriptEntry }) {
   const { entry } = props;
-  return (
-    <Text
-      selectable
-      className={cn(
-        "text-sm leading-relaxed",
-        entry.kind === "thinking" ? "text-foreground-muted italic" : "text-foreground",
-      )}
+  const markdownStyles = useMarkdownPreviewStyles();
+  if (entry.kind === "thinking") {
+    return (
+      <Text selectable className="text-foreground-muted text-sm italic leading-relaxed">
+        {entry.text}
+      </Text>
+    );
+  }
+  return hasNativeSelectableMarkdownText() ? (
+    <SelectableMarkdownText markdown={entry.text} textStyle={markdownStyles.nativeTextStyle} />
+  ) : (
+    <Markdown
+      options={{ gfm: true }}
+      renderers={markdownStyles.renderers}
+      styles={markdownStyles.styles}
+      theme={markdownStyles.theme}
     >
       {entry.text}
-    </Text>
+    </Markdown>
   );
 }
 
