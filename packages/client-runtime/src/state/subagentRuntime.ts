@@ -573,6 +573,17 @@ export function foldSubagentActivities(
             const toolName = asString(payload.toolName);
             const toolInput = asString(payload.toolInput);
             const toolOutput = asString(payload.toolOutput);
+            // A thin lastToolName tick can land before its rich note; replace it.
+            const last = agent.transcript[agent.transcript.length - 1];
+            if (
+              toolName !== undefined &&
+              last !== undefined &&
+              last.kind === "tool" &&
+              last.toolName === undefined &&
+              last.text === toolName
+            ) {
+              agent.transcript = agent.transcript.slice(0, -1);
+            }
             agent.transcript = appendTranscript(agent.transcript, {
               at,
               kind: "tool",
