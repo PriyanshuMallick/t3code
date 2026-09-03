@@ -658,7 +658,7 @@ const TaskCompletedPayload = Schema.Struct({
 });
 export type TaskCompletedPayload = typeof TaskCompletedPayload.Type;
 
-export const TaskNoteKind = Schema.Literals(["text", "thinking"]);
+export const TaskNoteKind = Schema.Literals(["text", "thinking", "tool"]);
 export type TaskNoteKind = typeof TaskNoteKind.Type;
 
 /**
@@ -671,6 +671,10 @@ const TaskNotePayload = Schema.Struct({
   taskId: RuntimeTaskId,
   noteKind: TaskNoteKind,
   text: TrimmedNonEmptyStringSchema,
+  /** noteKind "tool" only: tool name plus adapter-truncated input/output. */
+  toolName: Schema.optional(TrimmedNonEmptyStringSchema),
+  toolInput: Schema.optional(TrimmedNonEmptyStringSchema),
+  toolOutput: Schema.optional(TrimmedNonEmptyStringSchema),
   ...taskAgentLinkageFields,
 });
 export type TaskNotePayload = typeof TaskNotePayload.Type;
