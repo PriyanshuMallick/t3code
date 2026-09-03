@@ -300,6 +300,11 @@ interface ClaudeSessionContext {
    */
   readonly pendingTaskModels: Map<string, string>;
   /**
+   * Subagent tool calls seen on an assistant snapshot but not yet resolved,
+   * keyed taskId → tool_use id. Consumed by the forwarded tool_result.
+   */
+  readonly pendingSubagentTools: Map<string, Map<string, PendingSubagentTool>>;
+  /**
    * Last emitted workflow-member fingerprint per member slot. A coordinator
    * task_progress repeats the FULL member array every tick; without a
    * material-transition filter one provider tick fans out into up to 100
@@ -986,6 +991,39 @@ function trimmedString(value: unknown): string | undefined {
  */
 const TASK_NOTE_TEXT_MAX = 8000;
 const TASK_PROMPT_MAX = 4000;
+const TASK_NOTE_TOOL_FIELD_MAX = 2000;
+
+/** A subagent tool_use held until its tool_result, so one note covers the pair. */
+interface PendingSubagentTool {
+  readonly toolName: string;
+  readonly input: string | undefined;
+}
+
+/**
+ * Per-task ceiling on tool calls awaiting their result. A result that never
+ * arrives would otherwise pin its entry for the task's lifetime.
+ */
+const SUBAGENT_TOOL_PENDING_CAP = 50;
+
+function rememberSubagentToolUse(
+  pending: Map<string, Map<string, PendingSubagentTool>>,
+  taskId: string,
+  toolUseId: string,
+  entry: PendingSubagentTool,
+): void {
+  let forTask = pending.get(taskId);
+  if (!forTask) {
+    forTask = new Map();
+    pending.set(taskId, forTask);
+  }
+  forTask.set(toolUseId, entry);
+  if (forTask.size > SUBAGENT_TOOL_PENDING_CAP) {
+    const oldest = forTask.keys().next();
+    if (!oldest.done) {
+      forTask.delete(oldest.value);
+    }
+  }
+}
 
 /** Trimmed `value` capped at `max` characters, or undefined when it is empty. */
 function cappedText(value: unknown, max: number): string | undefined {
@@ -2721,6 +2759,59 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     }
   });
 
+  /**
+   * Pairs a subagent's forwarded tool_result with the tool_use remembered from
+   * its assistant snapshot into one task.note row. Results whose call was never
+   * recorded (no task, skipped transcript, evicted entry) drop silently.
+   */
+  const emitSubagentToolNotes = Effect.fn("emitSubagentToolNotes")(function* (
+    context: ClaudeSessionContext,
+    message: Extract<SDKMessage, { type: "user" }>,
+  ) {
+    const parentToolUseId = (message as { parent_tool_use_id?: string | null }).parent_tool_use_id;
+    const taskId = agentIdForParentToolUse(context.taskAgents, parentToolUseId);
+    const pending = taskId ? context.pendingSubagentTools.get(taskId) : undefined;
+    if (!taskId || !pending) {
+      return;
+    }
+    const linkage = taskLinkageFor(context.taskAgents, taskId);
+    for (const toolResult of toolResultBlocksFromUserMessage(message)) {
+      const toolUse = pending.get(toolResult.toolUseId);
+      if (!toolUse) {
+        continue;
+      }
+      pending.delete(toolResult.toolUseId);
+      const toolOutput = cappedText(
+        toolResult.isError ? `ERROR: ${toolResult.text}` : toolResult.text,
+        TASK_NOTE_TOOL_FIELD_MAX,
+      );
+      const stamp = yield* makeEventStamp();
+      yield* offerRuntimeEvent({
+        type: "task.note",
+        eventId: stamp.eventId,
+        provider: PROVIDER,
+        createdAt: stamp.createdAt,
+        threadId: context.session.threadId,
+        ...(context.turnState ? { turnId: asCanonicalTurnId(context.turnState.turnId) } : {}),
+        payload: {
+          taskId: RuntimeTaskId.make(taskId),
+          noteKind: "tool",
+          text: toolUse.toolName,
+          toolName: toolUse.toolName,
+          ...(toolUse.input ? { toolInput: toolUse.input } : {}),
+          ...(toolOutput ? { toolOutput } : {}),
+          ...linkage,
+        },
+        providerRefs: nativeProviderRefs(context),
+        raw: {
+          source: "claude.sdk.message",
+          method: "claude/user",
+          payload: message,
+        },
+      });
+    }
+  });
+
   const handleUserMessage = Effect.fn("handleUserMessage")(function* (
     context: ClaudeSessionContext,
     message: SDKMessage,
@@ -2732,6 +2823,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     if (context.turnState) {
       context.turnState.items.push(message.message);
     }
+
+    yield* emitSubagentToolNotes(context, message);
 
     for (const toolResult of toolResultBlocksFromUserMessage(message)) {
       const toolEntry = Array.from(context.inFlightTools.entries()).find(
@@ -2904,10 +2997,39 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       if (!block || typeof block !== "object") {
         continue;
       }
-      const narration = block as { type?: unknown; text?: unknown; thinking?: unknown };
+      const narration = block as {
+        type?: unknown;
+        text?: unknown;
+        thinking?: unknown;
+        id?: unknown;
+        name?: unknown;
+        input?: unknown;
+      };
       const noteKind: TaskNoteKind | undefined =
         narration.type === "text" ? "text" : narration.type === "thinking" ? "thinking" : undefined;
       if (!noteKind) {
+        // A tool call's note waits for its result so one row carries both
+        // input and output.
+        if (
+          narration.type === "tool_use" ||
+          narration.type === "server_tool_use" ||
+          narration.type === "mcp_tool_use"
+        ) {
+          const toolUseId = trimmedString(narration.id);
+          const toolName = trimmedString(narration.name);
+          if (toolUseId && toolName) {
+            rememberSubagentToolUse(context.pendingSubagentTools, taskId, toolUseId, {
+              toolName,
+              input:
+                typeof narration.input === "object" && narration.input !== null
+                  ? cappedText(
+                      encodeJsonStringForDiagnostics(narration.input),
+                      TASK_NOTE_TOOL_FIELD_MAX,
+                    )
+                  : undefined,
+            });
+          }
+        }
         continue;
       }
       const text = cappedText(
@@ -3411,6 +3533,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           patch.status !== undefined ? CLAUDE_TASK_PATCH_STATUS[patch.status] : undefined;
         if (status === "completed" || status === "failed" || status === "cancelled") {
           context.liveTaskIds.delete(message.task_id);
+          context.pendingSubagentTools.delete(message.task_id);
         }
         const endedAt =
           typeof patch.end_time === "number" && Number.isFinite(patch.end_time)
@@ -3435,6 +3558,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       }
       case "task_notification": {
         context.liveTaskIds.delete(message.task_id);
+        context.pendingSubagentTools.delete(message.task_id);
         yield* emitThreadTokenUsage(
           context,
           normalizeClaudeTaskProgressTokenUsage(message.usage, context),
@@ -3939,6 +4063,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       const claudeTasks = new Map<string, ClaudeTaskState>();
       const taskAgents = new Map<string, ClaudeTaskAgentState>();
       const pendingTaskModels = new Map<string, string>();
+      const pendingSubagentTools = new Map<string, Map<string, PendingSubagentTool>>();
       const workflowMemberFingerprints = new Map<string, string>();
       const liveTaskIds = new Set<string>();
 
@@ -4497,6 +4622,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         claudeTasks,
         taskAgents,
         pendingTaskModels,
+        pendingSubagentTools,
         workflowMemberFingerprints,
         liveTaskIds,
         turnState: undefined,

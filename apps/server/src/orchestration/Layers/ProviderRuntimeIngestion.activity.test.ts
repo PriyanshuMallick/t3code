@@ -152,6 +152,52 @@ describe("runtimeEventToActivities task.note", () => {
     expect(payload.timelineBypass).toBe(true);
   });
 
+  it("passes a tool note's name, input, and output through untouched", () => {
+    const toolInput = `{"command":"${"x".repeat(1_950)}`;
+    const event = {
+      ...base,
+      type: "task.note",
+      eventId: EventId.make("evt-task-note-tool"),
+      payload: {
+        taskId: RuntimeTaskId.make("agent-7"),
+        noteKind: "tool",
+        text: "Bash",
+        toolName: "Bash",
+        toolInput,
+        toolOutput: "ERROR: command not found",
+      },
+    } satisfies ProviderRuntimeEvent;
+
+    const activities = runtimeEventToActivities(event);
+
+    expect(activities).toHaveLength(1);
+    const payload = activities[0]?.payload as Record<string, unknown>;
+    expect(payload.noteKind).toBe("tool");
+    expect(payload.toolName).toBe("Bash");
+    expect(payload.toolInput).toBe(toolInput);
+    expect(payload.toolOutput).toBe("ERROR: command not found");
+    expect(payload.timelineBypass).toBe(true);
+  });
+
+  it("omits tool fields for narration notes", () => {
+    const event = {
+      ...base,
+      type: "task.note",
+      eventId: EventId.make("evt-task-note-text-only"),
+      payload: {
+        taskId: RuntimeTaskId.make("agent-8"),
+        noteKind: "text",
+        text: "Reading the schema",
+      },
+    } satisfies ProviderRuntimeEvent;
+
+    const payload = runtimeEventToActivities(event)[0]?.payload as Record<string, unknown>;
+
+    expect(payload).not.toHaveProperty("toolName");
+    expect(payload).not.toHaveProperty("toolInput");
+    expect(payload).not.toHaveProperty("toolOutput");
+  });
+
   it("labels a thinking note distinctly and keeps each note's id unique", () => {
     const first = {
       ...base,

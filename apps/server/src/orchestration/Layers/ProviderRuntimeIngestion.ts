@@ -588,6 +588,9 @@ export function runtimeEventToActivities(
             taskId: event.payload.taskId,
             noteKind: event.payload.noteKind,
             text: event.payload.text,
+            ...(event.payload.toolName ? { toolName: event.payload.toolName } : {}),
+            ...(event.payload.toolInput ? { toolInput: event.payload.toolInput } : {}),
+            ...(event.payload.toolOutput ? { toolOutput: event.payload.toolOutput } : {}),
             // Keeps note rows off parent chat timelines on every client.
             timelineBypass: true,
             ...taskLinkageActivityFields(event.payload as Record<string, unknown>),

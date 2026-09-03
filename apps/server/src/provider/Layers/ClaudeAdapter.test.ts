@@ -2505,6 +2505,325 @@ describe("ClaudeAdapterLive", () => {
     );
   });
 
+  it.effect("pairs a subagent tool call with its result into one tool note", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+
+      const eventsFiber = yield* adapter.streamEvents.pipe(
+        Stream.takeUntil((event) => event.type === "turn.completed"),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+
+      const session = yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: ProviderDriverKind.make("claudeAgent"),
+        runtimeMode: "full-access",
+      });
+      yield* adapter.sendTurn({
+        threadId: session.threadId,
+        input: "spawn an agent",
+        attachments: [],
+      });
+
+      harness.query.emit({
+        type: "system",
+        subtype: "task_started",
+        task_id: "task-tools",
+        description: "Agent R",
+        task_type: "local_agent",
+        subagent_type: "explorer",
+        tool_use_id: "toolu_agent_r",
+        uuid: "task-tools-uuid",
+        session_id: "sdk-session",
+      } as unknown as SDKMessage);
+      harness.query.emit({
+        type: "assistant",
+        parent_tool_use_id: "toolu_agent_r",
+        session_id: "sdk-session",
+        uuid: "subagent-tool-use-uuid",
+        message: {
+          model: "claude-sonnet-5[1m]",
+          content: [
+            { type: "tool_use", id: "toolu_inner_read", name: "Read", input: { file_path: "a.ts" } },
+          ],
+        },
+      } as unknown as SDKMessage);
+      harness.query.emit({
+        type: "user",
+        parent_tool_use_id: "toolu_agent_r",
+        session_id: "sdk-session",
+        uuid: "subagent-tool-result-uuid",
+        message: {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "toolu_inner_read",
+              content: "export const a = 1;",
+            },
+          ],
+        },
+      } as unknown as SDKMessage);
+      harness.query.emit({
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        errors: [],
+        session_id: "sdk-session",
+        uuid: "result-subagent-tools",
+      } as unknown as SDKMessage);
+
+      const events = Array.from(yield* Fiber.join(eventsFiber));
+      const notes = events.filter((event) => event.type === "task.note");
+      assert.equal(notes.length, 1);
+      const note = notes[0];
+      assert.equal(note?.type, "task.note");
+      if (note?.type === "task.note") {
+        assert.equal(String(note.payload.taskId), "task-tools");
+        assert.equal(note.payload.noteKind, "tool");
+        assert.equal(note.payload.text, "Read");
+        assert.equal(note.payload.toolName, "Read");
+        assert.equal(note.payload.toolInput, '{"file_path":"a.ts"}');
+        assert.equal(note.payload.toolOutput, "export const a = 1;");
+        assert.equal(note.payload.title, "Agent R");
+        assert.equal(note.payload.role, "explorer");
+      }
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("caps tool note input and output at 2000 characters and marks errors", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+
+      const notesFiber = yield* adapter.streamEvents.pipe(
+        Stream.filter((event) => event.type === "task.note"),
+        Stream.take(1),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+
+      const session = yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: ProviderDriverKind.make("claudeAgent"),
+        runtimeMode: "full-access",
+      });
+      yield* adapter.sendTurn({
+        threadId: session.threadId,
+        input: "spawn an agent",
+        attachments: [],
+      });
+
+      harness.query.emit({
+        type: "system",
+        subtype: "task_started",
+        task_id: "task-tool-caps",
+        description: "Agent C",
+        task_type: "local_agent",
+        tool_use_id: "toolu_agent_c",
+        uuid: "task-tool-caps-uuid",
+        session_id: "sdk-session",
+      } as unknown as SDKMessage);
+      harness.query.emit({
+        type: "assistant",
+        parent_tool_use_id: "toolu_agent_c",
+        session_id: "sdk-session",
+        uuid: "subagent-big-tool-use-uuid",
+        message: {
+          model: "claude-sonnet-5[1m]",
+          content: [
+            {
+              type: "tool_use",
+              id: "toolu_inner_bash",
+              name: "Bash",
+              input: { command: "x".repeat(3_000) },
+            },
+          ],
+        },
+      } as unknown as SDKMessage);
+      harness.query.emit({
+        type: "user",
+        parent_tool_use_id: "toolu_agent_c",
+        session_id: "sdk-session",
+        uuid: "subagent-big-tool-result-uuid",
+        message: {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "toolu_inner_bash",
+              is_error: true,
+              content: "y".repeat(3_000),
+            },
+          ],
+        },
+      } as unknown as SDKMessage);
+
+      const notes = Array.from(yield* Fiber.join(notesFiber));
+      const note = notes[0];
+      assert.equal(note?.type, "task.note");
+      if (note?.type === "task.note") {
+        assert.equal(note.payload.toolInput?.length, 2_000);
+        assert.equal(note.payload.toolInput?.startsWith('{"command":"xxx'), true);
+        assert.equal(note.payload.toolOutput?.length, 2_000);
+        assert.equal(note.payload.toolOutput?.startsWith("ERROR: yyy"), true);
+      }
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("emits no tool notes for tasks that asked to skip the transcript", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+
+      const eventsFiber = yield* adapter.streamEvents.pipe(
+        Stream.takeUntil((event) => event.type === "turn.completed"),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+
+      const session = yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: ProviderDriverKind.make("claudeAgent"),
+        runtimeMode: "full-access",
+      });
+      yield* adapter.sendTurn({
+        threadId: session.threadId,
+        input: "spawn a quiet agent",
+        attachments: [],
+      });
+
+      harness.query.emit({
+        type: "system",
+        subtype: "task_started",
+        task_id: "task-quiet-tools",
+        description: "Agent QT",
+        task_type: "local_agent",
+        tool_use_id: "toolu_agent_quiet_tools",
+        skip_transcript: true,
+        uuid: "task-quiet-tools-uuid",
+        session_id: "sdk-session",
+      } as unknown as SDKMessage);
+      harness.query.emit({
+        type: "assistant",
+        parent_tool_use_id: "toolu_agent_quiet_tools",
+        session_id: "sdk-session",
+        uuid: "quiet-tool-use-uuid",
+        message: {
+          model: "claude-sonnet-5[1m]",
+          content: [{ type: "tool_use", id: "toolu_quiet_read", name: "Read", input: {} }],
+        },
+      } as unknown as SDKMessage);
+      harness.query.emit({
+        type: "user",
+        parent_tool_use_id: "toolu_agent_quiet_tools",
+        session_id: "sdk-session",
+        uuid: "quiet-tool-result-uuid",
+        message: {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: "toolu_quiet_read", content: "quiet" }],
+        },
+      } as unknown as SDKMessage);
+      harness.query.emit({
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        errors: [],
+        session_id: "sdk-session",
+        uuid: "result-quiet-tools",
+      } as unknown as SDKMessage);
+
+      const events = Array.from(yield* Fiber.join(eventsFiber));
+      assert.equal(
+        events.some((event) => event.type === "task.note"),
+        false,
+      );
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("drops a subagent tool result whose call was never recorded", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+
+      const eventsFiber = yield* adapter.streamEvents.pipe(
+        Stream.takeUntil((event) => event.type === "turn.completed"),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+
+      const session = yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: ProviderDriverKind.make("claudeAgent"),
+        runtimeMode: "full-access",
+      });
+      yield* adapter.sendTurn({
+        threadId: session.threadId,
+        input: "spawn an agent",
+        attachments: [],
+      });
+
+      harness.query.emit({
+        type: "system",
+        subtype: "task_started",
+        task_id: "task-orphan-tools",
+        description: "Agent O",
+        task_type: "local_agent",
+        tool_use_id: "toolu_agent_o",
+        uuid: "task-orphan-tools-uuid",
+        session_id: "sdk-session",
+      } as unknown as SDKMessage);
+      harness.query.emit({
+        type: "assistant",
+        parent_tool_use_id: "toolu_agent_o",
+        session_id: "sdk-session",
+        uuid: "orphan-tool-use-uuid",
+        message: {
+          model: "claude-sonnet-5[1m]",
+          content: [{ type: "tool_use", id: "toolu_known", name: "Read", input: {} }],
+        },
+      } as unknown as SDKMessage);
+      harness.query.emit({
+        type: "user",
+        parent_tool_use_id: "toolu_agent_o",
+        session_id: "sdk-session",
+        uuid: "orphan-tool-result-uuid",
+        message: {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: "toolu_unrecorded", content: "whatever" }],
+        },
+      } as unknown as SDKMessage);
+      harness.query.emit({
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        errors: [],
+        session_id: "sdk-session",
+        uuid: "result-orphan-tools",
+      } as unknown as SDKMessage);
+
+      const events = Array.from(yield* Fiber.join(eventsFiber));
+      assert.equal(
+        events.some((event) => event.type === "task.note"),
+        false,
+      );
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
   it.effect("keeps subagent narration out of the parent transcript", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
