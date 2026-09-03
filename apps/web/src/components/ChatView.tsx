@@ -7102,7 +7102,6 @@ function ChatViewContent(props: ChatViewProps) {
         model={agentPanelModel}
         environmentId={activeThreadRef?.environmentId ?? null}
         threadId={activeThreadRef?.threadId ?? null}
-        threadActivities={threadActivities}
         workspaceRoot={activeWorkspaceRoot}
         onStopAgent={(taskId) => void handleStopAgentTask(taskId)}
       />

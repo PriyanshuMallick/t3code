@@ -1,9 +1,9 @@
 /**
  * Single-agent drill-down: spawn prompt + full transcript (text/thinking
- * notes, plus expandable tool rows), pushed from AgentsSheet. Web has no
- * direct counterpart yet (AgentsPanel.tsx's rows are flat, non-interactive)
- * — this is the first surface either client has for a subagent's prompt and
- * transcript.
+ * notes, plus expandable tool rows), pushed from AgentsSheet. Tool rows come
+ * straight from the agent's own transcript fold (task.note noteKind "tool"
+ * carries toolName/toolInput/toolOutput) — no separate merge with
+ * agent-attributed tool activities.
  */
 import {
   deriveAgentPanelModel,
@@ -32,10 +32,8 @@ import {
   SelectableMarkdownText,
   useMarkdownPreviewStyles,
 } from "../../lib/useMarkdownPreviewStyles";
-import { deriveAgentToolActivities, type ThreadFeedActivity } from "../../lib/threadActivity";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { workRowSymbolName } from "./thread-work-log";
 import { formatAgentElapsed } from "./agent-elapsed";
 import { useSelectedThreadDetail } from "../../state/use-thread-detail";
 import { useThreadSelection } from "../../state/use-thread-selection";
@@ -68,26 +66,6 @@ const STATUS_LABEL: Record<RuntimeSubagent["status"], string> = {
   interrupted: "Stopped",
 };
 
-type DetailRow =
-  | { readonly type: "note"; readonly key: string; readonly at: string; readonly entry: SubagentTranscriptEntry }
-  | { readonly type: "tool"; readonly key: string; readonly at: string; readonly activity: ThreadFeedActivity };
-
-function buildDetailRows(
-  agent: RuntimeSubagent,
-  toolActivities: ReadonlyArray<ThreadFeedActivity>,
-): ReadonlyArray<DetailRow> {
-  const notes: DetailRow[] = agent.transcript
-    .filter((entry) => entry.kind !== "tool")
-    .map((entry, index) => ({ type: "note", key: `note-${index}`, at: entry.at, entry }));
-  const tools: DetailRow[] = toolActivities.map((activity) => ({
-    type: "tool",
-    key: activity.id,
-    at: activity.createdAt,
-    activity,
-  }));
-  return [...notes, ...tools].sort((a, b) => a.at.localeCompare(b.at));
-}
-
 function TranscriptNoteRow(props: { readonly entry: SubagentTranscriptEntry }) {
   const { entry } = props;
   const markdownStyles = useMarkdownPreviewStyles();
@@ -113,46 +91,43 @@ function TranscriptNoteRow(props: { readonly entry: SubagentTranscriptEntry }) {
 }
 
 function TranscriptToolRow(props: {
-  readonly activity: ThreadFeedActivity;
+  readonly entry: SubagentTranscriptEntry;
   readonly expanded: boolean;
   readonly onToggle: () => void;
 }) {
-  const { activity } = props;
-  const iconIsDestructive = activity.icon === "alert" || activity.icon === "warning";
-  const failed = activity.status === "failure";
-  const displayText = activity.detail ?? activity.summary;
-  const fullDetail = props.expanded ? activity.getFullDetail() : null;
+  const { entry, expanded, onToggle } = props;
+  const label = entry.toolName ?? entry.text;
+  const canExpand = entry.toolInput !== undefined || entry.toolOutput !== undefined;
+  const fullDetail = expanded
+    ? [entry.toolInput ? `Input\n${entry.toolInput}` : null, entry.toolOutput ? `Output\n${entry.toolOutput}` : null]
+        .filter((value): value is string => value !== null)
+        .join("\n\n")
+    : null;
 
   return (
     <View className="gap-1">
       <Pressable
-        accessibilityRole={activity.canExpand ? "button" : undefined}
-        accessibilityState={activity.canExpand ? { expanded: props.expanded } : undefined}
+        accessibilityRole={canExpand ? "button" : undefined}
+        accessibilityState={canExpand ? { expanded } : undefined}
         hitSlop={4}
-        onPress={activity.canExpand ? props.onToggle : undefined}
+        onPress={canExpand ? onToggle : undefined}
         className="flex-row items-center gap-1.5 rounded-md py-0.5 active:bg-subtle"
       >
         <View className="h-5 w-5 shrink-0 items-center justify-center">
           <SymbolView
-            name={failed ? { ios: "xmark", android: "close" } : workRowSymbolName(activity.icon)}
+            name={{ ios: "wrench", android: "build" }}
             size={13}
             weight="medium"
             type="monochrome"
-            {...(iconIsDestructive ? { tintColor: "#e11d48" } : { tintColorClassName: "foreground-muted" })}
+            tintColorClassName="foreground-muted"
           />
         </View>
-        <Text
-          className={cn(
-            "min-w-0 flex-1 font-mono text-xs text-foreground-secondary",
-            iconIsDestructive && "font-t3-medium text-adaptive-rose-600-400",
-          )}
-          numberOfLines={1}
-        >
-          {displayText}
+        <Text className="min-w-0 flex-1 font-mono text-xs text-foreground-secondary" numberOfLines={1}>
+          {label}
         </Text>
-        {activity.canExpand ? (
+        {canExpand ? (
           <SymbolView
-            name={props.expanded ? "chevron.up" : "chevron.down"}
+            name={expanded ? "chevron.up" : "chevron.down"}
             size={11}
             tintColorClassName="accent-icon-subtle"
             type="monochrome"
@@ -225,13 +200,6 @@ export function AgentDetailSheet(props: AgentDetailSheetProps) {
     return flattenAgentPanelRoster(model).find((candidate) => candidate.id === agentId) ?? null;
   }, [agentId, selectedThreadDetail]);
 
-  const rows = useMemo(() => {
-    if (!agent || !selectedThreadDetail) {
-      return [];
-    }
-    return buildDetailRows(agent, deriveAgentToolActivities(selectedThreadDetail.activities, agent.id));
-  }, [agent, selectedThreadDetail]);
-
   const [expandedToolKeys, setExpandedToolKeys] = useState<Readonly<Record<string, boolean>>>({});
 
   if (!agent) {
@@ -249,6 +217,7 @@ export function AgentDetailSheet(props: AgentDetailSheetProps) {
     );
   }
 
+  const rows = agent.transcript;
   const role =
     agent.role?.trim().toLocaleLowerCase() === agent.title.trim().toLocaleLowerCase()
       ? null
@@ -276,7 +245,7 @@ export function AgentDetailSheet(props: AgentDetailSheetProps) {
       ) : null}
       <FlatList
         data={rows}
-        keyExtractor={(item) => item.key}
+        keyExtractor={(item, index) => `${item.kind}-${index}`}
         contentContainerStyle={{
           paddingBottom: Math.max(insets.bottom, 18) + 18,
           paddingHorizontal: 16,
@@ -335,19 +304,19 @@ export function AgentDetailSheet(props: AgentDetailSheetProps) {
             {noTranscriptCaptured ? "No transcript captured." : "No transcript yet for this agent."}
           </Text>
         }
-        renderItem={({ item }) =>
-          item.type === "note" ? (
-            <TranscriptNoteRow entry={item.entry} />
-          ) : (
+        renderItem={({ item, index }) => {
+          if (item.kind !== "tool") {
+            return <TranscriptNoteRow entry={item} />;
+          }
+          const key = `${item.kind}-${index}`;
+          return (
             <TranscriptToolRow
-              activity={item.activity}
-              expanded={expandedToolKeys[item.key] ?? false}
-              onToggle={() =>
-                setExpandedToolKeys((current) => ({ ...current, [item.key]: !current[item.key] }))
-              }
+              entry={item}
+              expanded={expandedToolKeys[key] ?? false}
+              onToggle={() => setExpandedToolKeys((current) => ({ ...current, [key]: !current[key] }))}
             />
-          )
-        }
+          );
+        }}
       />
     </View>
   );

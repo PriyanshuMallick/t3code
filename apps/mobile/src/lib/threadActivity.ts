@@ -1751,33 +1751,6 @@ function toThreadFeedActivity(entry: DerivedWorkLogEntry): ThreadFeedActivity {
   };
 }
 
-/**
- * Tool rows owned by one subagent (payload.agentId === agentId), formatted
- * with the same heading/detail/expanded-body logic the main feed's work log
- * uses — deriveWorkLogEntries excludes these from the parent chat via
- * isAgentInternalActivity, so the Agents surface is the only place they
- * render.
- */
-export function deriveAgentToolActivities(
-  activities: ReadonlyArray<OrchestrationThreadActivity>,
-  agentId: string,
-): ThreadFeedActivity[] {
-  const owned = Arr.sort(activities, activityOrder).filter((activity) => {
-    if (activity.kind === "tool.started" || activity.kind === "tool.progress") {
-      return false;
-    }
-    if (!activity.kind.startsWith("tool.")) {
-      return false;
-    }
-    const payload =
-      activity.payload && typeof activity.payload === "object"
-        ? (activity.payload as Record<string, unknown>)
-        : null;
-    return payload?.agentId === agentId;
-  });
-  return collapseDerivedWorkLogEntries(owned.map(toDerivedWorkLogEntry)).map(toThreadFeedActivity);
-}
-
 export function buildThreadFeed(
   thread: OrchestrationThread,
   options?: {

@@ -31,7 +31,7 @@ import {
   formatSubagentTokenCount,
   isActiveSubagentStatus,
 } from "@t3tools/client-runtime/state/subagentRuntime";
-import type { EnvironmentId, OrchestrationThreadActivity, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { Bot, Braces, Check, ChevronDown, ChevronRight, Square, Terminal, X } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
@@ -53,8 +53,6 @@ import { cn } from "~/lib/utils";
 import { orchestrationEnvironment } from "~/state/orchestration";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { Button } from "~/components/ui/button";
-
-const EMPTY_ACTIVITIES: ReadonlyArray<OrchestrationThreadActivity> = [];
 
 /**
  * Status-dependent activity line. Live rows lead with what is happening now;
@@ -593,14 +591,12 @@ export function AgentsPanel({
   model,
   environmentId = null,
   threadId = null,
-  threadActivities = EMPTY_ACTIVITIES,
   workspaceRoot,
   onStopAgent,
 }: {
   model: AgentPanelModel;
   environmentId?: EnvironmentId | null;
   threadId?: ThreadId | null;
-  threadActivities?: ReadonlyArray<OrchestrationThreadActivity>;
   workspaceRoot?: string | undefined;
   onStopAgent?: ((taskId: string) => void) | undefined;
 }) {
@@ -638,7 +634,6 @@ export function AgentsPanel({
     return (
       <AgentDetailView
         agent={selectedAgent}
-        threadActivities={threadActivities}
         workspaceRoot={workspaceRoot}
         onBack={() => setSelectedAgentId(null)}
         onStop={onStopAgent ? () => onStopAgent(selectedAgent.id) : undefined}

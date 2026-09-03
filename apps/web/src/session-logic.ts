@@ -889,28 +889,6 @@ export function deriveWorkLogEntries(
   return collapseDerivedWorkLogEntries(entries);
 }
 
-/** Tool rows for one agent's detail transcript, built with the same
- * toDerivedWorkLogEntry/collapse pipeline as the parent work log — so the
- * Agents panel renders the identical expandable tool-row experience, scoped
- * to activities that agent owns (payload.agentId). */
-export function deriveAgentToolWorkLogEntries(
-  activities: ReadonlyArray<OrchestrationThreadActivity>,
-  agentId: string,
-): WorkLogEntry[] {
-  const ordered = [...activities].toSorted(compareActivitiesByOrder);
-  const entries: DerivedWorkLogEntry[] = [];
-  for (const activity of ordered) {
-    if (activity.kind !== "tool.updated" && activity.kind !== "tool.completed") continue;
-    const payload =
-      activity.payload && typeof activity.payload === "object"
-        ? (activity.payload as Record<string, unknown>)
-        : null;
-    if (!payload || payload.agentId !== agentId) continue;
-    entries.push(toDerivedWorkLogEntry(activity));
-  }
-  return collapseDerivedWorkLogEntries(entries);
-}
-
 /** Adapters forward unknown wire-only SDK messages (background_tasks_changed,
  *  commands_changed, ...) as runtime warnings. The suffix comes from
  *  describeUnknownSdkMessage in the Claude adapter; a row with no displayable

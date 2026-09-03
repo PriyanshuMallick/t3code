@@ -9,12 +9,10 @@
  * still working — once it settles, scroll position stops moving under the
  * reader.
  *
- * Tool entries render with the exact expandable row from the main chat
- * (PlainWorkEntryRow, from MessagesTimeline) instead of a rebuilt one: full
- * input/output detail lives in agent-attributed tool activities
- * (payload.agentId), which deriveAgentToolWorkLogEntries turns into the same
- * WorkLogEntry shape the parent timeline uses. Text/thinking notes come from
- * the agent's own transcript fold and interleave by timestamp.
+ * Tool entries render as expandable rows sourced straight from the agent's
+ * own transcript fold (task.note noteKind "tool" carries toolName/toolInput/
+ * toolOutput); entries without input/output detail stay flat, non-expandable
+ * rows (thin lastToolName ticks from providers that don't emit rich notes).
  */
 import {
   isActiveSubagentStatus,
@@ -22,9 +20,8 @@ import {
   type SubagentTranscriptEntry,
 } from "@t3tools/client-runtime/state/subagentRuntime";
 import { formatSubagentModelLabel } from "@t3tools/client-runtime/state/subagentRuntime";
-import type { OrchestrationThreadActivity } from "@t3tools/contracts";
 import { ArrowLeft, ChevronDown, ChevronRight } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   AgentElapsed,
@@ -34,11 +31,9 @@ import {
   subagentUsageMetrics,
 } from "~/components/agentPanelPrimitives";
 import ChatMarkdown from "~/components/ChatMarkdown";
-import { PlainWorkEntryRow } from "~/components/chat/MessagesTimeline";
 import { Button } from "~/components/ui/button";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { cn } from "~/lib/utils";
-import { deriveAgentToolWorkLogEntries, type WorkLogEntry } from "~/session-logic";
 
 function SpawnPromptSection({ prompt }: { prompt: string }) {
   const [open, setOpen] = useState(false);
@@ -73,53 +68,78 @@ function NoteRow({ note, cwd }: { note: SubagentTranscriptEntry; cwd: string | u
   return <ChatMarkdown text={note.text} cwd={cwd} className="text-sm" />;
 }
 
-type TranscriptItem =
-  | { readonly at: string; readonly kind: "note"; readonly note: SubagentTranscriptEntry }
-  | { readonly at: string; readonly kind: "tool"; readonly workEntry: WorkLogEntry };
+function ToolDetailBlock({ label, value }: { label: string; value: string }) {
+  return (
+    <div>
+      <p className="text-[.6rem] font-medium uppercase tracking-wider text-muted-foreground/70">
+        {label}
+      </p>
+      <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-[.7rem] leading-relaxed text-foreground/90">
+        {value}
+      </pre>
+    </div>
+  );
+}
 
-function isNoteEntry(
-  entry: SubagentTranscriptEntry,
-): entry is SubagentTranscriptEntry & { kind: "text" | "thinking" } {
-  return entry.kind !== "tool";
+function ToolTranscriptRow({ entry }: { entry: SubagentTranscriptEntry }) {
+  const [open, setOpen] = useState(false);
+  const label = entry.toolName ?? entry.text;
+  const canExpand = entry.toolInput !== undefined || entry.toolOutput !== undefined;
+
+  if (!canExpand) {
+    return (
+      <p className="flex items-center gap-1.5 font-mono text-xs text-muted-foreground">
+        <span aria-hidden>▸</span>
+        {label}
+      </p>
+    );
+  }
+
+  return (
+    <div className="rounded-md border border-border/50">
+      <button
+        type="button"
+        onClick={() => setOpen((value) => !value)}
+        aria-expanded={open}
+        className="flex w-full items-center gap-1.5 px-2 py-1 text-left font-mono text-xs text-muted-foreground hover:bg-accent/40"
+      >
+        {open ? (
+          <ChevronDown aria-hidden className="size-3 shrink-0" />
+        ) : (
+          <ChevronRight aria-hidden className="size-3 shrink-0" />
+        )}
+        <span aria-hidden>▸</span>
+        {label}
+      </button>
+      {open ? (
+        <div className="flex flex-col gap-1.5 border-t border-border/50 bg-background/60 p-2">
+          {entry.toolInput ? <ToolDetailBlock label="Input" value={entry.toolInput} /> : null}
+          {entry.toolOutput ? <ToolDetailBlock label="Output" value={entry.toolOutput} /> : null}
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 /** Newest entry at the bottom; auto-follows only while the agent is live so a
  * settled transcript never jumps under a reader who scrolled up to read it. */
 function AgentTranscript({
   agent,
-  threadActivities,
   workspaceRoot,
 }: {
   agent: RuntimeSubagent;
-  threadActivities: ReadonlyArray<OrchestrationThreadActivity>;
   workspaceRoot: string | undefined;
 }) {
   const bottomRef = useRef<HTMLDivElement>(null);
   const live = isActiveSubagentStatus(agent.status);
 
-  const toolEntries = useMemo(
-    () => deriveAgentToolWorkLogEntries(threadActivities, agent.id),
-    [threadActivities, agent.id],
-  );
-  const items = useMemo<TranscriptItem[]>(() => {
-    const notes: TranscriptItem[] = agent.transcript
-      .filter(isNoteEntry)
-      .map((note) => ({ at: note.at, kind: "note", note }));
-    const tools: TranscriptItem[] = toolEntries.map((workEntry) => ({
-      at: workEntry.createdAt,
-      kind: "tool",
-      workEntry,
-    }));
-    return [...notes, ...tools].sort((a, b) => a.at.localeCompare(b.at));
-  }, [agent.transcript, toolEntries]);
-
   useEffect(() => {
     if (live) {
       bottomRef.current?.scrollIntoView({ block: "end" });
     }
-  }, [items.length, live]);
+  }, [agent.transcript.length, live]);
 
-  if (items.length === 0) {
+  if (agent.transcript.length === 0) {
     // Old threads predate this feature: prompt is null and nothing was ever
     // captured, which reads differently from a fresh agent still working.
     return (
@@ -132,16 +152,11 @@ function AgentTranscript({
   return (
     <ScrollArea className="min-h-0 flex-1">
       <div className="flex flex-col gap-2 p-2">
-        {items.map((item, index) =>
-          item.kind === "note" ? (
-            <NoteRow key={`note_${item.at}_${index}`} note={item.note} cwd={workspaceRoot} />
+        {agent.transcript.map((entry, index) =>
+          entry.kind === "tool" ? (
+            <ToolTranscriptRow key={`tool_${entry.at}_${index}`} entry={entry} />
           ) : (
-            <PlainWorkEntryRow
-              key={item.workEntry.id}
-              workEntry={item.workEntry}
-              workspaceRoot={workspaceRoot}
-              isExpandedToolGroupEntry={false}
-            />
+            <NoteRow key={`note_${entry.at}_${index}`} note={entry} cwd={workspaceRoot} />
           ),
         )}
         <div ref={bottomRef} />
@@ -152,13 +167,11 @@ function AgentTranscript({
 
 export function AgentDetailView({
   agent,
-  threadActivities,
   workspaceRoot,
   onBack,
   onStop,
 }: {
   agent: RuntimeSubagent;
-  threadActivities: ReadonlyArray<OrchestrationThreadActivity>;
   workspaceRoot: string | undefined;
   onBack: () => void;
   onStop?: (() => void) | undefined;
@@ -229,7 +242,7 @@ export function AgentDetailView({
           <SpawnPromptSection prompt={agent.prompt} />
         </div>
       ) : null}
-      <AgentTranscript agent={agent} threadActivities={threadActivities} workspaceRoot={workspaceRoot} />
+      <AgentTranscript agent={agent} workspaceRoot={workspaceRoot} />
     </div>
   );
 }

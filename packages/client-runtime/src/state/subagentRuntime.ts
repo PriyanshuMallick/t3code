@@ -60,6 +60,9 @@ export interface SubagentTranscriptEntry {
   readonly at: string;
   readonly kind: "text" | "thinking" | "tool";
   readonly text: string;
+  readonly toolName?: string;
+  readonly toolInput?: string;
+  readonly toolOutput?: string;
 }
 
 export interface RuntimeSubagent {
@@ -166,6 +169,14 @@ function appendTranscript(
 ): ReadonlyArray<SubagentTranscriptEntry> {
   const next = [...entries, entry];
   return next.length > TRANSCRIPT_MAX_ENTRIES ? next.slice(-TRANSCRIPT_MAX_ENTRIES) : next;
+}
+
+/** A rich task.note (noteKind "tool") names itself via toolName; a thin
+ * lastToolName tick names itself via text. Either shape can be "last". */
+function lastToolTranscriptName(entries: ReadonlyArray<SubagentTranscriptEntry>): string | undefined {
+  const last = entries[entries.length - 1];
+  if (!last || last.kind !== "tool") return undefined;
+  return last.toolName ?? last.text;
 }
 
 function asString(value: unknown): string | undefined {
@@ -558,8 +569,22 @@ export function foldSubagentActivities(
         if (agent.activationCount === 0) agent.activationCount = 1;
         const text = asString(payload.text);
         if (text) {
-          const noteKind = payload.noteKind === "thinking" ? "thinking" : "text";
-          agent.transcript = appendTranscript(agent.transcript, { at, kind: noteKind, text });
+          if (payload.noteKind === "tool") {
+            const toolName = asString(payload.toolName);
+            const toolInput = asString(payload.toolInput);
+            const toolOutput = asString(payload.toolOutput);
+            agent.transcript = appendTranscript(agent.transcript, {
+              at,
+              kind: "tool",
+              text,
+              ...(toolName ? { toolName } : {}),
+              ...(toolInput ? { toolInput } : {}),
+              ...(toolOutput ? { toolOutput } : {}),
+            });
+          } else {
+            const noteKind = payload.noteKind === "thinking" ? "thinking" : "text";
+            agent.transcript = appendTranscript(agent.transcript, { at, kind: noteKind, text });
+          }
         }
         agent.updatedAt = at;
         break;
@@ -595,7 +620,9 @@ export function foldSubagentActivities(
           agent.lastToolName = lastToolName;
           if (!summary) {
             agent.recentActivity = appendActivity(agent.recentActivity, at, `▸ ${lastToolName}`);
-            agent.transcript = appendTranscript(agent.transcript, { at, kind: "tool", text: lastToolName });
+            if (lastToolTranscriptName(agent.transcript) !== lastToolName) {
+              agent.transcript = appendTranscript(agent.transcript, { at, kind: "tool", text: lastToolName });
+            }
           }
         }
         const error = asString(payload.error);
@@ -684,7 +711,9 @@ export function foldSubagentActivities(
         if (toolName) {
           agent.lastToolName = toolName;
           agent.recentActivity = appendActivity(agent.recentActivity, at, `▸ ${toolName}`);
-          agent.transcript = appendTranscript(agent.transcript, { at, kind: "tool", text: toolName });
+          if (lastToolTranscriptName(agent.transcript) !== toolName) {
+            agent.transcript = appendTranscript(agent.transcript, { at, kind: "tool", text: toolName });
+          }
         }
         agent.updatedAt = at;
         break;

@@ -429,6 +429,60 @@ describe("prompt + transcript", () => {
     expect(agent.transcript[1]).toMatchObject({ kind: "tool", text: "Grep" });
   });
 
+  it("task.note noteKind 'tool' lands with toolName/toolInput/toolOutput fields", () => {
+    const agents = fold([
+      activity("task.started", { taskId: "task-tool-note-1", taskType: "local_agent" }),
+      activity("task.note", {
+        taskId: "task-tool-note-1",
+        noteKind: "tool",
+        text: "Read src/index.ts",
+        toolName: "Read",
+        toolInput: '{"file_path":"src/index.ts"}',
+        toolOutput: "export const x = 1;",
+      }),
+    ]);
+    const agent = agents[0]!;
+    expect(agent.transcript).toHaveLength(1);
+    expect(agent.transcript[0]).toMatchObject({
+      kind: "tool",
+      text: "Read src/index.ts",
+      toolName: "Read",
+      toolInput: '{"file_path":"src/index.ts"}',
+      toolOutput: "export const x = 1;",
+    });
+  });
+
+  it("a lastToolName tick duplicating the preceding rich tool note's name is skipped", () => {
+    const agents = fold([
+      activity("task.started", { taskId: "task-tool-note-2", taskType: "local_agent" }),
+      activity("task.note", {
+        taskId: "task-tool-note-2",
+        noteKind: "tool",
+        text: "Read src/index.ts",
+        toolName: "Read",
+      }),
+      activity("task.progress", { taskId: "task-tool-note-2", lastToolName: "Read" }),
+    ]);
+    const agent = agents[0]!;
+    expect(agent.transcript).toHaveLength(1);
+  });
+
+  it("a lastToolName tick for a different tool still appends", () => {
+    const agents = fold([
+      activity("task.started", { taskId: "task-tool-note-3", taskType: "local_agent" }),
+      activity("task.note", {
+        taskId: "task-tool-note-3",
+        noteKind: "tool",
+        text: "Read src/index.ts",
+        toolName: "Read",
+      }),
+      activity("task.progress", { taskId: "task-tool-note-3", lastToolName: "Grep" }),
+    ]);
+    const agent = agents[0]!;
+    expect(agent.transcript).toHaveLength(2);
+    expect(agent.transcript[1]).toMatchObject({ kind: "tool", text: "Grep" });
+  });
+
   it("reactivation replaces the prompt but leaves the transcript intact", () => {
     const agents = fold([
       activity("task.started", {
