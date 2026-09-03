@@ -29,9 +29,10 @@ import type {
 import {
   formatSubagentModelLabel,
   formatSubagentTokenCount,
+  isActiveSubagentStatus,
 } from "@t3tools/client-runtime/state/subagentRuntime";
 import type { EnvironmentId, OrchestrationThreadActivity, ThreadId } from "@t3tools/contracts";
-import { Bot, Braces, Check, ChevronDown, ChevronRight, Terminal, X } from "lucide-react";
+import { Bot, Braces, Check, ChevronDown, ChevronRight, Square, Terminal, X } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { AgentDetailView } from "~/components/AgentDetailView";
@@ -79,63 +80,90 @@ function agentActivityText(agent: RuntimeSubagent): string | null {
   );
 }
 
-/** Agent status line. Click opens the detail takeover for this agent. */
-function AgentRow({
+/**
+ * Agent card. Click (or Enter/Space) opens the detail takeover. The stop
+ * control is a sibling button, not nested inside the card's own button, so
+ * the card is a div with a button role rather than a real <button>.
+ */
+function AgentCard({
   agent,
   onSelect,
+  onStop,
 }: {
   agent: RuntimeSubagent;
   onSelect: (id: string) => void;
+  onStop?: ((id: string) => void) | undefined;
 }) {
   const visuals = STATUS_VISUALS[agent.status];
   const activity = agentActivityText(agent);
   const modelLabel = formatSubagentModelLabel(agent.model, agent.effort);
   const role = subagentRoleLabel(agent);
-  const metadata = [modelLabel, ...subagentUsageMetrics(agent)].filter(
-    (value): value is string => value !== null,
+  const working = isActiveSubagentStatus(agent.status);
+  const statusLine = [modelLabel, visuals.label].filter((value): value is string => value !== null);
+  const detailLine = [...subagentUsageMetrics(agent), activity].filter(
+    (value): value is string => value !== null && value !== "",
   );
 
   return (
-    <button
-      type="button"
+    <div
+      role="button"
+      tabIndex={0}
       onClick={() => onSelect(agent.id)}
-      className="grid h-[3.875rem] w-full grid-cols-[0.375rem_minmax(0,1fr)_auto] grid-rows-[1.25rem_1.125rem_1rem] items-center gap-x-2 rounded-md px-1.5 py-1 text-left hover:bg-accent/40"
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          onSelect(agent.id);
+        }
+      }}
+      className={cn(
+        "flex h-[4.75rem] w-full cursor-pointer flex-col justify-between gap-1 rounded-lg px-2.5 py-2 text-left",
+        working ? "bg-muted/50 hover:bg-muted/70" : "bg-muted/20 hover:bg-muted/30",
+      )}
     >
-      <span className="col-start-1 row-start-1 flex items-center">
-        <StatusDot status={agent.status} />
-      </span>
-      <span className="col-start-2 row-start-1 flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 items-center gap-1.5">
         {agent.background ? (
           <Terminal aria-hidden className="size-3 shrink-0 text-muted-foreground/70" />
         ) : null}
-        <span className="min-w-0 truncate text-sm font-medium">{agent.title}</span>
+        <span
+          className={cn(
+            "min-w-0 truncate text-sm font-semibold",
+            working ? "text-foreground" : "text-muted-foreground",
+          )}
+        >
+          {agent.title}
+        </span>
         {role ? (
-          <span className="max-w-28 shrink-0 truncate rounded-sm border border-border/60 px-1 font-mono text-[.65rem] text-muted-foreground">
+          <span className="max-w-24 shrink-0 truncate rounded-sm border border-border/60 px-1 font-mono text-[.6rem] text-muted-foreground">
             {role}
           </span>
         ) : null}
-      </span>
-      <span className="col-start-3 row-start-1 min-w-14 text-right font-mono text-[.7rem] text-muted-foreground/80">
-        <span className="inline-flex items-center gap-1">
+        {working && onStop ? (
+          <Button
+            size="icon-micro"
+            variant="ghost-muted"
+            aria-label="Stop agent"
+            className="ml-auto shrink-0"
+            onClick={(event) => {
+              event.stopPropagation();
+              onStop(agent.id);
+            }}
+          >
+            <Square aria-hidden />
+          </Button>
+        ) : null}
+      </div>
+      <div className="flex items-center gap-1.5 font-mono text-[.7rem] text-muted-foreground/80">
+        <StatusDot status={agent.status} />
+        <span className="min-w-0 truncate">{statusLine.join(" · ")}</span>
+        <span className="ml-auto shrink-0 tabular-nums">
           <AgentElapsed agent={agent} />
-          {agent.status === "completed" ? (
-            <Check aria-hidden className="size-3 text-success" />
-          ) : null}
         </span>
-      </span>
-      <span
-        className={cn(
-          "col-start-2 col-end-4 row-start-2 block truncate text-xs",
-          agent.status === "failed" ? "text-destructive-foreground" : "text-muted-foreground",
-        )}
-      >
-        {activity ?? visuals.label}
-      </span>
-      <span className="col-start-2 col-end-4 row-start-3 truncate font-mono text-[.7rem] tabular-nums text-muted-foreground/70">
-        {metadata.join(" · ")}
-      </span>
-      <span className="sr-only">{visuals.label}</span>
-    </button>
+      </div>
+      <div className="flex items-center gap-1.5 font-mono text-[.7rem] tabular-nums text-muted-foreground/70">
+        <span className="min-w-0 truncate">{detailLine.join(" · ")}</span>
+        <span className="ml-auto shrink-0 text-info-foreground">View transcript</span>
+      </div>
+    </div>
   );
 }
 
@@ -267,10 +295,12 @@ function PhaseSection({
   phase,
   defaultOpen = false,
   onSelectAgent,
+  onStopAgent,
 }: {
   phase: AgentPanelWorkflowGroup["phases"][number];
   defaultOpen?: boolean;
   onSelectAgent: (id: string) => void;
+  onStopAgent?: ((id: string) => void) | undefined;
 }) {
   const [open, setOpen] = useState(defaultOpen || phase.state === "running");
   const previousState = useRef(phase.state);
@@ -321,7 +351,7 @@ function PhaseSection({
       </button>
       {open
         ? phase.members.map((member) => (
-            <AgentRow key={member.id} agent={member} onSelect={onSelectAgent} />
+            <AgentCard key={member.id} agent={member} onSelect={onSelectAgent} onStop={onStopAgent} />
           ))
         : null}
     </div>
@@ -335,12 +365,14 @@ function ExpandedWorkflowSection({
   threadId,
   onCollapse,
   onSelectAgent,
+  onStopAgent,
 }: {
   group: AgentPanelWorkflowGroup;
   environmentId: EnvironmentId | null;
   threadId: ThreadId | null;
   onCollapse: () => void;
   onSelectAgent: (id: string) => void;
+  onStopAgent?: ((id: string) => void) | undefined;
 }) {
   const [scriptOpen, setScriptOpen] = useState(false);
   const members = workflowMembers(group);
@@ -400,13 +432,14 @@ function ExpandedWorkflowSection({
           phase={phase}
           defaultOpen={!workflowIsLive(group)}
           onSelectAgent={onSelectAgent}
+          onStopAgent={onStopAgent}
         />
       ))}
       {group.unphasedMembers.map((member) => (
-        <AgentRow key={member.id} agent={member} onSelect={onSelectAgent} />
+        <AgentCard key={member.id} agent={member} onSelect={onSelectAgent} onStop={onStopAgent} />
       ))}
       {group.phases.length === 0 && group.unphasedMembers.length === 0 ? (
-        <AgentRow agent={group.workflow} onSelect={onSelectAgent} />
+        <AgentCard agent={group.workflow} onSelect={onSelectAgent} onStop={onStopAgent} />
       ) : null}
     </section>
   );
@@ -465,11 +498,13 @@ function WorkflowSection({
   environmentId,
   threadId,
   onSelectAgent,
+  onStopAgent,
 }: {
   group: AgentPanelWorkflowGroup;
   environmentId: EnvironmentId | null;
   threadId: ThreadId | null;
   onSelectAgent: (id: string) => void;
+  onStopAgent?: ((id: string) => void) | undefined;
 }) {
   const [open, setOpen] = useState(() => workflowIsLive(group));
   return open ? (
@@ -479,6 +514,7 @@ function WorkflowSection({
       threadId={threadId}
       onCollapse={() => setOpen(false)}
       onSelectAgent={onSelectAgent}
+      onStopAgent={onStopAgent}
     />
   ) : (
     <CollapsedWorkflowSection group={group} onExpand={() => setOpen(true)} />
@@ -508,10 +544,11 @@ function findAgentInModel(model: AgentPanelModel, id: string): RuntimeSubagent |
 }
 
 /**
- * Accordion section header: label + live count, a hairline divider, and a
- * chevron that rotates 180° when open — same idiom as the Sidebar's
- * snoozed/settled shelves. Counts stay visible whether the section is open
- * or collapsed.
+ * Accordion section header: same idiom as the Sidebar's settled shelf — a
+ * muted label with an inline count, a hairline divider, then a chevron.
+ * Settled's Clear/Show-cleared controls sit between the divider and the
+ * chevron, which is why the chevron is its own button rather than wrapping
+ * the whole row.
  */
 function SectionHeader({
   label,
@@ -527,23 +564,27 @@ function SectionHeader({
   children?: ReactNode;
 }) {
   return (
-    <div className="mb-1 flex w-full items-center gap-2 px-1.5 pt-1">
+    <div className="mb-1 mt-1 flex w-full items-center gap-2 px-1.5">
       <button
         type="button"
         onClick={onToggle}
         aria-expanded={open}
-        className="flex shrink-0 items-center gap-1.5 text-[.65rem] font-medium uppercase tracking-wider text-muted-foreground hover:text-foreground"
+        className="flex min-w-0 flex-1 items-center gap-2 text-left"
       >
-        <span>
-          {label} ({count})
+        <span className="shrink-0 text-xs font-medium text-muted-foreground/50">
+          {label} {count}
         </span>
-        <ChevronDown
-          aria-hidden
-          className={cn("size-3 shrink-0 transition-transform", open && "rotate-180")}
-        />
+        <span className="h-px flex-1 bg-border/60" />
       </button>
-      <span className="h-px flex-1 bg-border/60" />
       {children}
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-label={open ? `Collapse ${label}` : `Expand ${label}`}
+        className="shrink-0 text-muted-foreground/50 hover:text-foreground"
+      >
+        <ChevronDown aria-hidden className={cn("size-3 transition-transform", open && "rotate-180")} />
+      </button>
     </div>
   );
 }
@@ -645,10 +686,16 @@ export function AgentsPanel({
                       environmentId={environmentId}
                       threadId={threadId}
                       onSelectAgent={setSelectedAgentId}
+                      onStopAgent={onStopAgent}
                     />
                   ))}
                   {sections.working.directAgents.map((agent) => (
-                    <AgentRow key={agent.id} agent={agent} onSelect={setSelectedAgentId} />
+                    <AgentCard
+                      key={agent.id}
+                      agent={agent}
+                      onSelect={setSelectedAgentId}
+                      onStop={onStopAgent}
+                    />
                   ))}
                 </>
               ) : null}
@@ -690,10 +737,16 @@ export function AgentsPanel({
                       environmentId={environmentId}
                       threadId={threadId}
                       onSelectAgent={setSelectedAgentId}
+                      onStopAgent={onStopAgent}
                     />
                   ))}
                   {sections.settled.directAgents.map((agent) => (
-                    <AgentRow key={agent.id} agent={agent} onSelect={setSelectedAgentId} />
+                    <AgentCard
+                      key={agent.id}
+                      agent={agent}
+                      onSelect={setSelectedAgentId}
+                      onStop={onStopAgent}
+                    />
                   ))}
                 </>
               ) : null}

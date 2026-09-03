@@ -33,6 +33,7 @@ import {
   subagentRoleLabel,
   subagentUsageMetrics,
 } from "~/components/agentPanelPrimitives";
+import ChatMarkdown from "~/components/ChatMarkdown";
 import { PlainWorkEntryRow } from "~/components/chat/MessagesTimeline";
 import { Button } from "~/components/ui/button";
 import { ScrollArea } from "~/components/ui/scroll-area";
@@ -65,11 +66,11 @@ function SpawnPromptSection({ prompt }: { prompt: string }) {
   );
 }
 
-function NoteRow({ note }: { note: SubagentTranscriptEntry }) {
+function NoteRow({ note, cwd }: { note: SubagentTranscriptEntry; cwd: string | undefined }) {
   if (note.kind === "thinking") {
     return <p className="whitespace-pre-wrap text-xs italic text-muted-foreground">{note.text}</p>;
   }
-  return <p className="whitespace-pre-wrap text-sm text-foreground">{note.text}</p>;
+  return <ChatMarkdown text={note.text} cwd={cwd} className="text-sm" />;
 }
 
 type TranscriptItem =
@@ -133,7 +134,7 @@ function AgentTranscript({
       <div className="flex flex-col gap-2 p-2">
         {items.map((item, index) =>
           item.kind === "note" ? (
-            <NoteRow key={`note_${item.at}_${index}`} note={item.note} />
+            <NoteRow key={`note_${item.at}_${index}`} note={item.note} cwd={workspaceRoot} />
           ) : (
             <PlainWorkEntryRow
               key={item.workEntry.id}
