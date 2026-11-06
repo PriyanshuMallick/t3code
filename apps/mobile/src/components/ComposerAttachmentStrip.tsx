@@ -121,6 +121,7 @@ export function ComposerAttachmentStrip(props: ComposerAttachmentStripProps) {
         <ComposerImagePreview
           key={previewImage.id}
           image={previewImage}
+          images={props.attachments.filter((attachment) => attachment.type === "image")}
           draftKey={props.draftKey}
           onClose={closePreview}
         />

@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useState } from "react";
-import { ChevronLeftIcon, ChevronRightIcon, DownloadIcon, PencilIcon, XIcon } from "lucide-react";
+import { ChevronLeftIcon, ChevronRightIcon, DownloadIcon, XIcon } from "lucide-react";
 import { Button } from "../ui/button";
 import { downloadVideoPreview, type ExpandedImagePreview } from "./ExpandedImagePreview";
 
@@ -91,19 +91,6 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
       )}
       <div className="relative isolate z-10 max-h-[92vh] max-w-[92vw]">
         <div className="absolute right-2 top-2 flex items-center gap-2">
-          {preview.onEdit && item.type !== "video" && (
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => {
-                onClose();
-                preview.onEdit?.(item.src);
-              }}
-            >
-              <PencilIcon />
-              Edit image
-            </Button>
-          )}
           <Button
             type="button"
             size="icon-xs"

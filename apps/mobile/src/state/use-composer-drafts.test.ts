@@ -1318,6 +1318,52 @@ describe("mobile composer drafts", () => {
 });
 
 describe("edited draft images", () => {
+  it("retains original image, undo history, and custom colors after draft hydration", () => {
+    const annotationDocument = {
+      sourceDataUrl: "data:image/png;base64,AQ==",
+      width: 100,
+      height: 80,
+      marks: [
+        {
+          tool: "box",
+          color: "#112233",
+          strokeWidth: 6,
+          region: { x: 10, y: 20, width: 30, height: 40 },
+        },
+      ],
+      history: [
+        { crop: { x: 0, y: 0, width: 100, height: 80 }, marks: [] },
+        { crop: { x: 0, y: 0, width: 100, height: 80 }, marks: [0] },
+      ],
+      index: 1,
+      customColors: ["#112233"],
+    };
+    const draft = {
+      text: "Keep prompt",
+      attachments: [
+        {
+          type: "image",
+          id: "edited",
+          name: "edited.png",
+          mimeType: "image/png",
+          sizeBytes: 1,
+          dataUrl: "data:image/png;base64,Ag==",
+          previewUri: "data:image/png;base64,Ag==",
+          annotationDocument,
+        },
+      ],
+    };
+    expect(
+      decodePersistedComposerDrafts(
+        JSON.parse(
+          JSON.stringify({
+            schemaVersion: 1,
+            drafts: { "environment-1:thread-edited": draft },
+          }),
+        ),
+      ),
+    ).toEqual({ "environment-1:thread-edited": draft });
+  });
   it("replaces only the selected attachment and does not revive a removed one", () => {
     const key = "environment-1:thread-image-edit";
     const original = {

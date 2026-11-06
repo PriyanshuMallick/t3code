@@ -737,6 +737,7 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
         <ComposerImagePreview
           key={previewImage.id}
           image={previewImage}
+          images={props.draftAttachments.filter((attachment) => attachment.type === "image")}
           draftKey={scopedThreadKey(props.environmentId, props.selectedThread.id)}
           onClose={closePreview}
         />

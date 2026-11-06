@@ -11,6 +11,7 @@ import {
   type UploadChatImageAttachment,
 } from "@t3tools/contracts";
 import type { PickMultipleFilesResult } from "expo-file-system";
+import type { ImageAnnotationDocument } from "@t3tools/client-runtime/image-annotation";
 import { estimateBase64ByteSize } from "./base64";
 import {
   COMPOSER_ATTACHMENT_DIRECTORY,
@@ -22,6 +23,7 @@ import { uuidv4 } from "./uuid";
 export interface DraftComposerImageAttachment extends UploadChatImageAttachment {
   readonly id: string;
   readonly previewUri: string;
+  readonly annotationDocument?: ImageAnnotationDocument;
 }
 
 export interface DraftComposerFileAttachment {

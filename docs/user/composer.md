@@ -9,10 +9,15 @@ attach text files, PDFs, ZIP archives, and other files. Each file can be up to t
 by the server, capped at 50 MB. Each message can contain up to eight attachments in total. Files
 upload directly to the environment, where your agent can read, copy, or edit them by their file path.
 
-Before sending, select an image attachment and choose Edit image to crop it, add a box or circle, draw, or
-place text. Undo and Redo apply to the current editing session. Cancel keeps the attachment
-unchanged; Save replaces it with an image containing your edits. Saved marks become part of the
-image, and animated images become a still image when edited.
+Before sending, select an image attachment to open the editor. Crop, draw, add text or shapes,
+erase marks, or cover an area with mosaic. Drag text and shapes with the Move tool. Choose a color
+from the palette or add a custom color with the plus button, and adjust stroke thickness with the slider.
+
+Use the arrows to switch between draft images. On web and desktop, the left and right arrow keys
+switch images, and Escape closes the editor. If you have unsaved changes, choose Save, Discard, or
+Keep editing. Save replaces the attachment preview while keeping its original image and edit history
+in the draft, so Undo and Redo remain available when you reopen it. Sending uses the saved image.
+Animated images become a still image when edited.
 
 On web and desktop, attachments upload as soon as you add them. The send button becomes available
 after every upload finishes. Failed uploads can be retried or removed. On mobile, the **+** control

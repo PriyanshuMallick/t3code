@@ -1,4 +1,8 @@
 import {
+  ImageAnnotationDocumentSchema,
+  type ImageAnnotationDocument,
+} from "@t3tools/client-runtime/image-annotation";
+import {
   DEFAULT_MODEL,
   DEFAULT_MODEL_BY_PROVIDER,
   defaultInstanceIdForDriver,
@@ -60,6 +64,7 @@ import { createDebouncedStorage, createMemoryStorage } from "./lib/storage";
 import { getDefaultServerModel } from "./providerModels";
 import { UnifiedSettings } from "@t3tools/contracts/settings";
 import { ReviewCommentContextSchema, type ReviewCommentContext } from "./reviewCommentContext";
+const isImageAnnotationDocument = Schema.is(ImageAnnotationDocumentSchema);
 const isRuntimeMode = Schema.is(RuntimeMode);
 const isProviderDriverKind = Schema.is(ProviderDriverKind);
 const isReviewCommentContext = Schema.is(ReviewCommentContextSchema);
@@ -92,12 +97,14 @@ export const PersistedComposerImageAttachment = Schema.Struct({
   mimeType: Schema.String,
   sizeBytes: Schema.Number,
   dataUrl: Schema.String,
+  annotationDocument: Schema.optional(ImageAnnotationDocumentSchema),
 });
 export type PersistedComposerImageAttachment = typeof PersistedComposerImageAttachment.Type;
 
 export interface ComposerImageAttachment extends Omit<ChatImageAttachment, "previewUrl"> {
   previewUrl: string;
   file: File;
+  annotationDocument?: ImageAnnotationDocument;
 }
 
 export interface ComposerFileAttachment extends Omit<ChatFileAttachment, "previewUrl"> {
@@ -1228,6 +1235,9 @@ function normalizePersistedAttachment(value: unknown): PersistedComposerImageAtt
     mimeType,
     sizeBytes,
     dataUrl,
+    ...(isImageAnnotationDocument(candidate.annotationDocument)
+      ? { annotationDocument: candidate.annotationDocument }
+      : {}),
   };
 }
 
@@ -1792,8 +1802,7 @@ function normalizePersistedDraftsByThreadId(
     );
   }
 
-  const nextDraftsByThreadKey: DeepMutable<PersistedComposerDraftStoreState["draftsByThreadKey"]> =
-    {};
+  const nextDraftsByThreadKey: Record<string, PersistedComposerThreadDraftState> = {};
   for (const [threadKeyOrId, draftValue] of Object.entries(
     rawDraftMap as Record<string, unknown>,
   )) {
@@ -2008,9 +2017,7 @@ function partializeComposerDraftStoreState(
       )
       .map(([threadKey]) => threadKey),
   );
-  const persistedDraftsByThreadKey: DeepMutable<
-    PersistedComposerDraftStoreState["draftsByThreadKey"]
-  > = {};
+  const persistedDraftsByThreadKey: Record<string, PersistedComposerThreadDraftState> = {};
   for (const [threadKey, draft] of Object.entries(state.draftsByThreadKey)) {
     if (typeof threadKey !== "string" || threadKey.length === 0) {
       continue;
@@ -2036,7 +2043,7 @@ function partializeComposerDraftStoreState(
     ) {
       continue;
     }
-    const persistedDraft: DeepMutable<PersistedComposerThreadDraftState> = {
+    const persistedDraft: PersistedComposerThreadDraftState = {
       prompt: draft.prompt,
       attachments: draft.persistedAttachments,
       ...(draft.files.length > 0
@@ -2323,6 +2330,9 @@ export function hydrateImagesFromPersisted(
         sizeBytes: attachment.sizeBytes,
         previewUrl: attachment.dataUrl,
         file,
+        ...(attachment.annotationDocument
+          ? { annotationDocument: attachment.annotationDocument }
+          : {}),
       } satisfies ComposerImageAttachment,
     ];
   });

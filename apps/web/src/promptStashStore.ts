@@ -110,11 +110,14 @@ export function partitionStashAttachments(
   const droppedNames: string[] = [];
   let usedChars = 0;
   for (const attachment of attachments) {
-    if (usedChars + attachment.dataUrl.length > MAX_STASH_ENTRY_ATTACHMENT_CHARS) {
+    const chars =
+      attachment.dataUrl.length +
+      (attachment.annotationDocument ? JSON.stringify(attachment.annotationDocument).length : 0);
+    if (usedChars + chars > MAX_STASH_ENTRY_ATTACHMENT_CHARS) {
       droppedNames.push(attachment.name);
       continue;
     }
-    usedChars += attachment.dataUrl.length;
+    usedChars += chars;
     kept.push(attachment);
   }
   return { kept, droppedNames };

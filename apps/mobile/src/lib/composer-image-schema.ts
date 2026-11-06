@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema";
 import { EnvironmentId } from "@t3tools/contracts";
+import { ImageAnnotationDocumentSchema } from "@t3tools/client-runtime/image-annotation";
 
 export const DraftComposerImageAttachmentSchema = Schema.Struct({
   id: Schema.String,
@@ -9,6 +10,7 @@ export const DraftComposerImageAttachmentSchema = Schema.Struct({
   mimeType: Schema.String,
   sizeBytes: Schema.Number,
   dataUrl: Schema.String,
+  annotationDocument: Schema.optional(ImageAnnotationDocumentSchema),
 });
 
 export const DraftComposerFileAttachmentSchema = Schema.Struct({

@@ -10,7 +10,6 @@ export interface ExpandedImageItem {
 export interface ExpandedImagePreview {
   images: ExpandedImageItem[];
   index: number;
-  onEdit?: (src: string) => void;
 }
 
 export function attachVideoThumbnail(video: HTMLVideoElement, file: File): () => void {

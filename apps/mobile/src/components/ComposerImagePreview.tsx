@@ -1,69 +1,42 @@
-import { useCallback, useState } from "react";
-import { Pressable, View } from "react-native";
-import ImageViewing from "react-native-image-viewing";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { useState } from "react";
 import type { DraftComposerImageAttachment } from "../lib/composerImages";
 import { replaceComposerDraftImage } from "../state/use-composer-drafts";
-import { AppText as Text } from "./AppText";
-import { SymbolView } from "./AppSymbol";
 import { ImageAnnotationEditor } from "./ImageAnnotationEditor";
 
 export function ComposerImagePreview({
   image,
+  images,
   draftKey,
   onClose,
 }: {
   image: DraftComposerImageAttachment;
+  images: ReadonlyArray<DraftComposerImageAttachment>;
   draftKey: string;
   onClose: () => void;
 }) {
-  const [editing, setEditing] = useState(false);
-  const Header = useCallback(
-    () => (
-      <SafeAreaView edges={["top"]}>
-        <View className="flex-row items-center justify-between px-4 py-3">
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Close image preview"
-            onPress={onClose}
-            className="size-11 items-center justify-center rounded-full bg-black/55"
-          >
-            <SymbolView name="xmark" size={20} tintColor="#ffffff" type="monochrome" />
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Edit image"
-            onPress={() => setEditing(true)}
-            className="h-11 flex-row items-center gap-2 rounded-full bg-black/55 px-4"
-          >
-            <SymbolView name="pencil" size={18} tintColor="#ffffff" type="monochrome" />
-            <Text style={{ color: "#ffffff" }}>Edit image</Text>
-          </Pressable>
-        </View>
-        {editing && (
-          <ImageAnnotationEditor
-            image={image}
-            onClose={() => setEditing(false)}
-            onSave={(replacement) => {
-              replaceComposerDraftImage(draftKey, image.id, replacement);
-              onClose();
-            }}
-          />
-        )}
-      </SafeAreaView>
-    ),
-    [draftKey, editing, image, onClose],
+  const [selectedId, setSelectedId] = useState(image.id);
+  const index = Math.max(
+    0,
+    images.findIndex((entry) => entry.id === selectedId),
   );
-
+  const selected = images[index];
+  if (!selected) return null;
+  function navigate(direction: -1 | 1) {
+    setSelectedId(images[(index + direction + images.length) % images.length]!.id);
+  }
   return (
-    <ImageViewing
-      images={[{ uri: image.previewUri }]}
-      imageIndex={0}
-      visible
-      onRequestClose={onClose}
-      HeaderComponent={Header}
-      swipeToCloseEnabled
-      doubleTapToZoomEnabled
+    <ImageAnnotationEditor
+      key={selected.id}
+      image={selected}
+      imageIndex={index}
+      imageCount={images.length}
+      onClose={onClose}
+      onNavigate={navigate}
+      onSave={(replacement, direction) => {
+        replaceComposerDraftImage(draftKey, selected.id, replacement);
+        if (direction === undefined) onClose();
+        else navigate(direction);
+      }}
     />
   );
 }

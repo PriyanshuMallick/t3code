@@ -822,13 +822,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   useEffect(() => {
     setEditingImageId(null);
   }, [editingDraftKey]);
-  const openDraftImagePreview = (preview: ExpandedImagePreview) => {
-    onExpandImage({
-      ...preview,
-      onEdit: (src) =>
-        setEditingImageId(composerImages.find((image) => image.previewUrl === src)?.id ?? null),
-    });
-  };
   const composerFiles = composerDraft.files;
   const composerVideos = composerFiles.filter((file) =>
     isPreviewableComposerVideo(file, environmentId),
@@ -1827,6 +1820,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 mimeType: image.mimeType,
                 sizeBytes: image.sizeBytes,
                 dataUrl,
+                ...(image.annotationDocument
+                  ? { annotationDocument: image.annotationDocument }
+                  : {}),
               });
             } catch {
               const existingPersisted = existingPersistedById.get(image.id);
@@ -2796,6 +2792,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           mimeType: result.image.mimeType,
           sizeBytes: result.image.sizeBytes,
           dataUrl: result.image.dataUrl,
+          ...(image.annotationDocument ? { annotationDocument: image.annotationDocument } : {}),
         });
       }
       const { kept, droppedNames } = partitionStashAttachments(candidateAttachments);
@@ -3724,10 +3721,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       releaseAttachmentUpload(annotationId);
                       removeComposerDraftPreviewAnnotation(composerDraftTarget, annotationId);
                     }}
-                    onExpandImage={(imageId) => {
-                      const preview = buildExpandedImagePreview(composerImages, imageId);
-                      if (preview) openDraftImagePreview(preview);
-                    }}
+                    onExpandImage={setEditingImageId}
                     className="mb-3"
                   />
                 )}
@@ -3788,14 +3782,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                                 type="button"
                                 className="h-full w-full cursor-zoom-in"
                                 aria-label={`Preview ${image.name}`}
-                                onClick={() => {
-                                  const preview = buildExpandedImagePreview(
-                                    composerImages,
-                                    image.id,
-                                  );
-                                  if (!preview) return;
-                                  openDraftImagePreview(preview);
-                                }}
+                                onClick={() => setEditingImageId(image.id)}
                               >
                                 <img
                                   src={image.previewUrl}
@@ -4287,8 +4274,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           <ImageAnnotationEditor
             key={editingImage.id}
             image={editingImage}
+            imageIndex={composerImages.findIndex((image) => image.id === editingImage.id)}
+            imageCount={composerImages.length}
+            onNavigate={(direction) => {
+              const index = composerImages.findIndex((image) => image.id === editingImage.id);
+              setEditingImageId(
+                composerImages[(index + direction + composerImages.length) % composerImages.length]
+                  ?.id ?? null,
+              );
+            }}
             onClose={() => setEditingImageId(null)}
-            onSave={(file) => {
+            onSave={(file, annotationDocument, direction) => {
               releaseAttachmentUpload(editingImage.id);
               replaceComposerDraftImage(composerDraftTarget, editingImage.id, {
                 type: "image",
@@ -4298,8 +4294,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 sizeBytes: file.size,
                 file,
                 previewUrl: URL.createObjectURL(file),
+                annotationDocument,
               });
-              setEditingImageId(null);
+              const index = composerImages.findIndex((image) => image.id === editingImage.id);
+              setEditingImageId(
+                direction === undefined
+                  ? null
+                  : (composerImages[
+                      (index + direction + composerImages.length) % composerImages.length
+                    ]?.id ?? null),
+              );
             }}
           />
         </Suspense>
