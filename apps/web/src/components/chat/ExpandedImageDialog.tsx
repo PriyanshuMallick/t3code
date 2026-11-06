@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useState } from "react";
-import { ChevronLeftIcon, ChevronRightIcon, DownloadIcon, XIcon } from "lucide-react";
+import { ChevronLeftIcon, ChevronRightIcon, DownloadIcon, PencilIcon, XIcon } from "lucide-react";
 import { Button } from "../ui/button";
 import { downloadVideoPreview, type ExpandedImagePreview } from "./ExpandedImagePreview";
 
@@ -90,16 +90,30 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
         </Button>
       )}
       <div className="relative isolate z-10 max-h-[92vh] max-w-[92vw]">
-        <Button
-          type="button"
-          size="icon-xs"
-          variant="ghost"
-          className="absolute right-2 top-2"
-          onClick={onClose}
-          aria-label={`Close ${mediaLabel} preview`}
-        >
-          <XIcon />
-        </Button>
+        <div className="absolute right-2 top-2 flex items-center gap-2">
+          {preview.onEdit && item.type !== "video" && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                onClose();
+                preview.onEdit?.(item.src);
+              }}
+            >
+              <PencilIcon />
+              Edit image
+            </Button>
+          )}
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            onClick={onClose}
+            aria-label={`Close ${mediaLabel} preview`}
+          >
+            <XIcon />
+          </Button>
+        </div>
         {item.type === "video" && failedVideoSrc === item.src ? (
           <div className="flex h-48 w-[min(92vw,32rem)] flex-col items-center justify-center gap-3 rounded-lg border border-border/70 bg-black px-6 text-center text-white shadow-2xl">
             <p className="text-sm">

@@ -28,7 +28,7 @@ import {
   View,
   type ViewStyle,
 } from "react-native";
-import ImageViewing from "react-native-image-viewing";
+import { ComposerImagePreview } from "../../components/ComposerImagePreview";
 import Animated, {
   FadeIn,
   FadeInDown,
@@ -295,7 +295,10 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
   const inFlightThreadIdsRef = useRef(new Set<string>());
   const { onExpandedChange } = props;
 
-  const [previewImageUri, setPreviewImageUri] = useState<string | null>(null);
+  const [previewImageId, setPreviewImageId] = useState<string | null>(null);
+  const previewImage = props.draftAttachments.find(
+    (image) => image.type === "image" && image.id === previewImageId,
+  );
   const hasContent = props.draftMessage.trim().length > 0 || props.draftAttachments.length > 0;
   // Opening and presentation count as active so the composer stays expanded
   // while focus moves between its native editor and the settings picker.
@@ -309,15 +312,15 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
   }, [isExpanded, onExpandedChange]);
 
   const onPressImage = useCallback(
-    (uri: string) => {
+    (imageId: string) => {
       wasExpandedBeforePreviewRef.current = isFocused;
-      setPreviewImageUri(uri);
+      setPreviewImageId(imageId);
     },
     [isFocused],
   );
 
   const closePreview = useCallback(() => {
-    setPreviewImageUri(null);
+    setPreviewImageId(null);
     if (wasExpandedBeforePreviewRef.current) {
       setTimeout(() => inputRef.current?.focus(), 100);
     }
@@ -562,7 +565,7 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
                 draftKey={scopedThreadKey(props.environmentId, props.selectedThread.id)}
                 attachments={props.draftAttachments}
                 onRemove={props.onRemoveDraftImage}
-                onPressImage={onPressImage}
+                onPressImage={(_uri, imageId) => onPressImage(imageId)}
               />
             </Animated.View>
           ) : null}
@@ -610,10 +613,7 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
               <View className="flex-row gap-1 pl-1">
                 {props.draftAttachments.slice(0, 3).map((attachment) =>
                   attachment.type === "image" ? (
-                    <Pressable
-                      key={attachment.id}
-                      onPress={() => onPressImage(attachment.previewUri)}
-                    >
+                    <Pressable key={attachment.id} onPress={() => onPressImage(attachment.id)}>
                       <Image
                         source={{ uri: attachment.previewUri }}
                         className="size-[30px] rounded-lg bg-subtle"
@@ -733,14 +733,14 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
         ) : null}
       </Animated.View>
 
-      <ImageViewing
-        images={previewImageUri ? [{ uri: previewImageUri }] : []}
-        imageIndex={0}
-        visible={previewImageUri !== null}
-        onRequestClose={closePreview}
-        swipeToCloseEnabled
-        doubleTapToZoomEnabled
-      />
+      {previewImage?.type === "image" && (
+        <ComposerImagePreview
+          key={previewImage.id}
+          image={previewImage}
+          draftKey={scopedThreadKey(props.environmentId, props.selectedThread.id)}
+          onClose={closePreview}
+        />
+      )}
     </Animated.View>
   );
 });

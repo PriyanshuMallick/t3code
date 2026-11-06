@@ -74,7 +74,6 @@ import {
   type PromptStashEntry,
 } from "../../promptStashStore";
 import { ComposerStashBadge } from "./ComposerStashBadge";
-import { PencilIcon } from "lucide-react";
 
 const ImageAnnotationEditor = lazy(() =>
   import("./ImageAnnotationEditor").then((module) => ({ default: module.ImageAnnotationEditor })),
@@ -823,6 +822,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   useEffect(() => {
     setEditingImageId(null);
   }, [editingDraftKey]);
+  const openDraftImagePreview = (preview: ExpandedImagePreview) => {
+    onExpandImage({
+      ...preview,
+      onEdit: (src) =>
+        setEditingImageId(composerImages.find((image) => image.previewUrl === src)?.id ?? null),
+    });
+  };
   const composerFiles = composerDraft.files;
   const composerVideos = composerFiles.filter((file) =>
     isPreviewableComposerVideo(file, environmentId),
@@ -3701,7 +3707,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 pendingUserInputs.length === 0 &&
                 composerPreviewAnnotations.length > 0 && (
                   <ComposerPreviewAnnotationCards
-                    onEditImage={setEditingImageId}
                     annotations={composerPreviewAnnotations}
                     images={composerImages}
                     {...(supportsAttachmentUploads
@@ -3721,7 +3726,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     }}
                     onExpandImage={(imageId) => {
                       const preview = buildExpandedImagePreview(composerImages, imageId);
-                      if (preview) onExpandImage(preview);
+                      if (preview) openDraftImagePreview(preview);
                     }}
                     className="mb-3"
                   />
@@ -3789,7 +3794,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                                     image.id,
                                   );
                                   if (!preview) return;
-                                  onExpandImage(preview);
+                                  openDraftImagePreview(preview);
                                 }}
                               >
                                 <img
@@ -3859,17 +3864,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                                 </TooltipPopup>
                               </Tooltip>
                             )}
-                            <Button
-                              variant="ghost"
-                              size="icon-xs"
-                              className="absolute bottom-1 right-1 bg-background/80 hover:bg-background/90"
-                              onClick={() => setEditingImageId(image.id)}
-                              aria-label={`Edit ${image.name}`}
-                              title="Edit image"
-                              disabled={isSendBusy}
-                            >
-                              <PencilIcon />
-                            </Button>
                             <Button
                               variant="ghost"
                               size="icon-xs"

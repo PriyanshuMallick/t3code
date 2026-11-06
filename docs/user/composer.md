@@ -9,7 +9,7 @@ attach text files, PDFs, ZIP archives, and other files. Each file can be up to t
 by the server, capped at 50 MB. Each message can contain up to eight attachments in total. Files
 upload directly to the environment, where your agent can read, copy, or edit them by their file path.
 
-Before sending, use the pencil on an image attachment to crop it, add a box or circle, draw, or
+Before sending, select an image attachment and choose Edit image to crop it, add a box or circle, draw, or
 place text. Undo and Redo apply to the current editing session. Cancel keeps the attachment
 unchanged; Save replaces it with an image containing your edits. Saved marks become part of the
 image, and animated images become a still image when edited.

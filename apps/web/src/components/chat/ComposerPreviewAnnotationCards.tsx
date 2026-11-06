@@ -17,7 +17,6 @@ interface ComposerPreviewAnnotationCardsProps {
   images: ReadonlyArray<ComposerImageAttachment>;
   onRemove: (annotationId: string) => void;
   onExpandImage: (imageId: string) => void;
-  onEditImage?: (imageId: string) => void;
   uploadsByImageId?: Readonly<Record<string, AttachmentUploadState>>;
   onRetryUpload?: (image: ComposerImageAttachment) => void;
   className?: string;
@@ -45,7 +44,6 @@ export function ComposerPreviewAnnotationCards({
   images,
   onRemove,
   onExpandImage,
-  onEditImage,
   uploadsByImageId,
   onRetryUpload,
   className,
@@ -168,19 +166,6 @@ export function ComposerPreviewAnnotationCards({
                 </div>
               </div>
             </div>
-            <Button
-              size="icon-micro"
-              variant="ghost-muted"
-              aria-label={`Edit ${image?.name ?? "preview image"}`}
-              className="absolute bottom-1.5 right-1.5"
-              disabled={!image}
-              onClick={() => {
-                if (image) onEditImage?.(image.id);
-              }}
-              hidden={!onEditImage}
-            >
-              <PenLine />
-            </Button>
             <Button
               size="icon-micro"
               variant="ghost-muted"

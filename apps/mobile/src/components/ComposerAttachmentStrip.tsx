@@ -1,11 +1,10 @@
 import { SymbolView } from "../components/AppSymbol";
 import { Image, Pressable, ScrollView, View } from "react-native";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { AppText as Text } from "./AppText";
 import type { DraftComposerAttachment } from "../lib/composerImages";
-import { replaceComposerDraftImage } from "../state/use-composer-drafts";
-import { ImageAnnotationEditor } from "./ImageAnnotationEditor";
+import { ComposerImagePreview } from "./ComposerImagePreview";
 
 export interface ComposerAttachmentStripProps {
   readonly draftKey?: string;
@@ -14,7 +13,7 @@ export interface ComposerAttachmentStripProps {
   /** Called when the user removes an attachment. */
   readonly onRemove: (imageId: string) => void;
   /** Called when the user taps on an image thumbnail to preview it. */
-  readonly onPressImage?: (previewUri: string) => void;
+  readonly onPressImage?: (previewUri: string, imageId: string) => void;
   /** Image thumbnail size in points.  Defaults to 72. */
   readonly imageSize?: number;
   /** Border radius of each image thumbnail.  Defaults to 16. */
@@ -27,13 +26,14 @@ export interface ComposerAttachmentStripProps {
  * Attachment thumbnails used by the thread composer and the new-task draft screen.
  */
 export function ComposerAttachmentStrip(props: ComposerAttachmentStripProps) {
-  const [editingImageId, setEditingImageId] = useState<string | null>(null);
-  const editingImage = props.attachments.find(
-    (attachment) => attachment.id === editingImageId && attachment.type === "image",
+  const [previewImageId, setPreviewImageId] = useState<string | null>(null);
+  const previewImage = props.attachments.find(
+    (attachment) => attachment.id === previewImageId && attachment.type === "image",
   );
   useEffect(() => {
-    setEditingImageId(null);
+    setPreviewImageId(null);
   }, [props.draftKey]);
+  const closePreview = useCallback(() => setPreviewImageId(null), []);
   const size = props.imageSize ?? 72;
   const radius = props.imageBorderRadius ?? 16;
   const removeButtonPlacement = props.removeButtonPlacement ?? "overlay";
@@ -63,11 +63,12 @@ export function ComposerAttachmentStrip(props: ComposerAttachmentStripProps) {
             >
               {attachment.type === "image" ? (
                 <Pressable
-                  onPress={
-                    props.onPressImage
-                      ? () => props.onPressImage!(attachment.previewUri)
-                      : undefined
-                  }
+                  accessibilityLabel={`Preview ${attachment.name}`}
+                  onPress={() => {
+                    if (props.onPressImage)
+                      props.onPressImage(attachment.previewUri, attachment.id);
+                    else if (props.draftKey) setPreviewImageId(attachment.id);
+                  }}
                 >
                   <Image
                     source={{ uri: attachment.previewUri }}
@@ -112,30 +113,16 @@ export function ComposerAttachmentStrip(props: ComposerAttachmentStripProps) {
                   weight="bold"
                 />
               </Pressable>
-              {attachment.type === "image" && props.draftKey && (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={`Edit ${attachment.name}`}
-                  className="absolute bottom-1 right-1 size-7 items-center justify-center rounded-full bg-black/55"
-                  hitSlop={4}
-                  onPress={() => setEditingImageId(attachment.id)}
-                >
-                  <SymbolView name="pencil" size={14} tintColor="#ffffff" type="monochrome" />
-                </Pressable>
-              )}
             </View>
           ))}
         </View>
       </ScrollView>
-      {editingImage?.type === "image" && props.draftKey && (
-        <ImageAnnotationEditor
-          key={editingImage.id}
-          image={editingImage}
-          onClose={() => setEditingImageId(null)}
-          onSave={(image) => {
-            replaceComposerDraftImage(props.draftKey!, editingImage.id, image);
-            setEditingImageId(null);
-          }}
+      {previewImage?.type === "image" && props.draftKey && (
+        <ComposerImagePreview
+          key={previewImage.id}
+          image={previewImage}
+          draftKey={props.draftKey}
+          onClose={closePreview}
         />
       )}
     </>
