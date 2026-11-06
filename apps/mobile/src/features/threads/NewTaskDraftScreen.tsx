@@ -1116,6 +1116,9 @@ export function NewTaskDraftScreen(props: {
         {flow.attachments.length > 0 ? (
           <View className="pb-2.5">
             <ComposerAttachmentStrip
+              {...(!isComposerInteractionLocked && flow.draftKey
+                ? { draftKey: flow.draftKey }
+                : {})}
               attachments={flow.attachments}
               imageBorderRadius={16}
               imageSize={72}

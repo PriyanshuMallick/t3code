@@ -132,6 +132,7 @@ import {
   getComposerDraftSnapshot,
   mergeComposerDraftContentState,
   releaseUnusedComposerAttachmentFiles,
+  replaceComposerDraftImage,
   removeComposerDraftsForEnvironment,
   resetComposerDraftsLoadState,
   restoreComposerDraftSnapshotState,
@@ -1313,5 +1314,29 @@ describe("mobile composer drafts", () => {
       "environment-1:thread-1": { text: "Persisted draft", attachments: [file] },
     });
     expect(composerAttachmentCleanupMocks.remove).not.toHaveBeenCalled();
+  });
+});
+
+describe("edited draft images", () => {
+  it("replaces only the selected attachment and does not revive a removed one", () => {
+    const key = "environment-1:thread-image-edit";
+    const original = {
+      type: "image" as const,
+      id: "original",
+      name: "image.png",
+      mimeType: "image/png",
+      sizeBytes: 1,
+      dataUrl: "data:image/png;base64,AQ==",
+      previewUri: "data:image/png;base64,AQ==",
+    };
+    const edited = { ...original, id: "edited", name: "image-edited.png" };
+    appAtomRegistry.set(composerDraftsAtom, {
+      [key]: { text: "Keep this prompt", attachments: [original] },
+    });
+    replaceComposerDraftImage(key, original.id, edited);
+    expect(getComposerDraftSnapshot(key).attachments).toEqual([edited]);
+    expect(getComposerDraftSnapshot(key).text).toBe("Keep this prompt");
+    replaceComposerDraftImage(key, original.id, original);
+    expect(getComposerDraftSnapshot(key).attachments).toEqual([edited]);
   });
 });

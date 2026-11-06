@@ -203,6 +203,52 @@ describe("composerDraftStore addImages", () => {
     URL.revokeObjectURL = originalRevokeObjectUrl;
   });
 
+  it("replaces an edited image in place without retaining its old persisted bytes", () => {
+    const store = useComposerDraftStore.getState();
+    const original = makeImage({ id: "original", previewUrl: "blob:original" });
+    const other = makeImage({ id: "other", previewUrl: "blob:other", name: "other.png" });
+    const edited = makeImage({ id: "edited", previewUrl: "blob:edited", name: "edited.png" });
+    store.addImages(threadRef, [original, other]);
+    store.addPreviewAnnotation(threadRef, {
+      id: original.id,
+      pageUrl: "https://example.com",
+      pageTitle: null,
+      comment: "Review this area",
+      elements: [],
+      regions: [],
+      strokes: [],
+      styleChanges: [],
+      screenshot: null,
+      createdAt: "2026-11-06T00:00:00Z",
+    });
+    store.syncPersistedAttachments(threadRef, [
+      {
+        id: original.id,
+        name: original.name,
+        mimeType: original.mimeType,
+        sizeBytes: original.sizeBytes,
+        dataUrl: "data:image/png;base64,AQ==",
+      },
+    ]);
+    store.replaceImage(threadRef, original.id, edited);
+    const draft = draftFor(threadId, TEST_ENVIRONMENT_ID);
+    expect(draft?.images).toEqual([edited, other]);
+    expect(draft?.persistedAttachments).toEqual([]);
+    expect(draft?.previewAnnotations[0]).toMatchObject({
+      id: edited.id,
+      comment: "Review this area",
+    });
+    expect(revokeSpy).toHaveBeenCalledWith("blob:original");
+  });
+
+  it("does not resurrect an image removed while its edit was being saved", () => {
+    const store = useComposerDraftStore.getState();
+    const edited = makeImage({ id: "edited", previewUrl: "blob:edited" });
+    store.replaceImage(threadRef, "removed", edited);
+    expect(draftFor(threadId, TEST_ENVIRONMENT_ID)?.images ?? []).toEqual([]);
+    expect(revokeSpy).toHaveBeenCalledWith("blob:edited");
+  });
+
   it("deduplicates identical images in one batch by file signature", () => {
     const first = makeImage({
       id: "img-1",

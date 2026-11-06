@@ -1,10 +1,14 @@
 import { SymbolView } from "../components/AppSymbol";
 import { Image, Pressable, ScrollView, View } from "react-native";
+import { useEffect, useState } from "react";
 
 import { AppText as Text } from "./AppText";
 import type { DraftComposerAttachment } from "../lib/composerImages";
+import { replaceComposerDraftImage } from "../state/use-composer-drafts";
+import { ImageAnnotationEditor } from "./ImageAnnotationEditor";
 
 export interface ComposerAttachmentStripProps {
+  readonly draftKey?: string;
   /** Attachments to display. */
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
   /** Called when the user removes an attachment. */
@@ -23,6 +27,13 @@ export interface ComposerAttachmentStripProps {
  * Attachment thumbnails used by the thread composer and the new-task draft screen.
  */
 export function ComposerAttachmentStrip(props: ComposerAttachmentStripProps) {
+  const [editingImageId, setEditingImageId] = useState<string | null>(null);
+  const editingImage = props.attachments.find(
+    (attachment) => attachment.id === editingImageId && attachment.type === "image",
+  );
+  useEffect(() => {
+    setEditingImageId(null);
+  }, [props.draftKey]);
   const size = props.imageSize ?? 72;
   const radius = props.imageBorderRadius ?? 16;
   const removeButtonPlacement = props.removeButtonPlacement ?? "overlay";
@@ -33,74 +44,100 @@ export function ComposerAttachmentStrip(props: ComposerAttachmentStripProps) {
   }
 
   return (
-    <ScrollView
-      horizontal
-      showsHorizontalScrollIndicator={false}
-      keyboardShouldPersistTaps="always"
-      className="grow-0"
-    >
-      <View className="flex-row gap-2.5">
-        {props.attachments.map((attachment) => (
-          <View
-            key={attachment.id}
-            className="relative"
-            style={{
-              paddingTop: removeButtonGutter,
-              paddingRight: removeButtonGutter,
-            }}
-          >
-            {attachment.type === "image" ? (
-              <Pressable
-                onPress={
-                  props.onPressImage ? () => props.onPressImage!(attachment.previewUri) : undefined
-                }
-              >
-                <Image
-                  source={{ uri: attachment.previewUri }}
+    <>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        keyboardShouldPersistTaps="always"
+        className="grow-0"
+      >
+        <View className="flex-row gap-2.5">
+          {props.attachments.map((attachment) => (
+            <View
+              key={attachment.id}
+              className="relative"
+              style={{
+                paddingTop: removeButtonGutter,
+                paddingRight: removeButtonGutter,
+              }}
+            >
+              {attachment.type === "image" ? (
+                <Pressable
+                  onPress={
+                    props.onPressImage
+                      ? () => props.onPressImage!(attachment.previewUri)
+                      : undefined
+                  }
+                >
+                  <Image
+                    source={{ uri: attachment.previewUri }}
+                    style={{
+                      width: size,
+                      height: size,
+                      borderRadius: radius,
+                    }}
+                    className="bg-subtle"
+                    resizeMode="cover"
+                  />
+                </Pressable>
+              ) : (
+                <View
+                  className="items-center justify-center gap-1 bg-subtle px-2"
                   style={{
                     width: size,
                     height: size,
                     borderRadius: radius,
                   }}
-                  className="bg-subtle"
-                  resizeMode="cover"
+                >
+                  <SymbolView name="doc.text" size={22} tintColor="#a3a3a3" type="monochrome" />
+                  <Text className="w-full text-center text-2xs text-foreground" numberOfLines={1}>
+                    {attachment.name}
+                  </Text>
+                </View>
+              )}
+              <Pressable
+                className="absolute h-[22px] w-[22px] items-center justify-center rounded-[11px] bg-black/55"
+                style={{
+                  top: removeButtonPlacement === "gutter" ? 0 : 4,
+                  right: removeButtonPlacement === "gutter" ? 0 : 4,
+                }}
+                hitSlop={6}
+                onPress={() => props.onRemove(attachment.id)}
+              >
+                <SymbolView
+                  name="xmark"
+                  size={9}
+                  tintColor="#ffffff"
+                  type="monochrome"
+                  weight="bold"
                 />
               </Pressable>
-            ) : (
-              <View
-                className="items-center justify-center gap-1 bg-subtle px-2"
-                style={{
-                  width: size,
-                  height: size,
-                  borderRadius: radius,
-                }}
-              >
-                <SymbolView name="doc.text" size={22} tintColor="#a3a3a3" type="monochrome" />
-                <Text className="w-full text-center text-2xs text-foreground" numberOfLines={1}>
-                  {attachment.name}
-                </Text>
-              </View>
-            )}
-            <Pressable
-              className="absolute h-[22px] w-[22px] items-center justify-center rounded-[11px] bg-black/55"
-              style={{
-                top: removeButtonPlacement === "gutter" ? 0 : 4,
-                right: removeButtonPlacement === "gutter" ? 0 : 4,
-              }}
-              hitSlop={6}
-              onPress={() => props.onRemove(attachment.id)}
-            >
-              <SymbolView
-                name="xmark"
-                size={9}
-                tintColor="#ffffff"
-                type="monochrome"
-                weight="bold"
-              />
-            </Pressable>
-          </View>
-        ))}
-      </View>
-    </ScrollView>
+              {attachment.type === "image" && props.draftKey && (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Edit ${attachment.name}`}
+                  className="absolute bottom-1 right-1 size-7 items-center justify-center rounded-full bg-black/55"
+                  hitSlop={4}
+                  onPress={() => setEditingImageId(attachment.id)}
+                >
+                  <SymbolView name="pencil" size={14} tintColor="#ffffff" type="monochrome" />
+                </Pressable>
+              )}
+            </View>
+          ))}
+        </View>
+      </ScrollView>
+      {editingImage?.type === "image" && props.draftKey && (
+        <ImageAnnotationEditor
+          key={editingImage.id}
+          image={editingImage}
+          onClose={() => setEditingImageId(null)}
+          onSave={(image) => {
+            replaceComposerDraftImage(props.draftKey!, editingImage.id, image);
+            setEditingImageId(null);
+          }}
+        />
+      )}
+    </>
   );
 }

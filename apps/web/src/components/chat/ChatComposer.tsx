@@ -24,6 +24,8 @@ import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
 import { createModelSelection, normalizeModelSlug } from "@t3tools/shared/model";
 import {
   memo,
+  lazy,
+  Suspense,
   type ReactNode,
   useCallback,
   useEffect,
@@ -72,6 +74,11 @@ import {
   type PromptStashEntry,
 } from "../../promptStashStore";
 import { ComposerStashBadge } from "./ComposerStashBadge";
+import { PencilIcon } from "lucide-react";
+
+const ImageAnnotationEditor = lazy(() =>
+  import("./ImageAnnotationEditor").then((module) => ({ default: module.ImageAnnotationEditor })),
+);
 import { ComposerStashMenu } from "./ComposerStashMenu";
 import {
   ComposerTasksBadge,
@@ -810,6 +817,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   composerDraftTargetKeyRef.current = composerTargetKey(composerDraftTarget);
   const prompt = composerDraft.prompt;
   const composerImages = composerDraft.images;
+  const [editingImageId, setEditingImageId] = useState<string | null>(null);
+  const editingImage = composerImages.find((image) => image.id === editingImageId);
+  const editingDraftKey = composerTargetKey(composerDraftTarget);
+  useEffect(() => {
+    setEditingImageId(null);
+  }, [editingDraftKey]);
   const composerFiles = composerDraft.files;
   const composerVideos = composerFiles.filter((file) =>
     isPreviewableComposerVideo(file, environmentId),
@@ -856,6 +869,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const addComposerDraftImage = useComposerDraftStore((store) => store.addImage);
   const addComposerDraftImages = useComposerDraftStore((store) => store.addImages);
   const removeComposerDraftImage = useComposerDraftStore((store) => store.removeImage);
+  const replaceComposerDraftImage = useComposerDraftStore((store) => store.replaceImage);
   const addComposerDraftFiles = useComposerDraftStore((store) => store.addFiles);
   const removeComposerDraftFile = useComposerDraftStore((store) => store.removeFile);
   const setComposerDraftFileUpload = useComposerDraftStore((store) => store.setFileUpload);
@@ -2930,6 +2944,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   useEffect(() => {
     const handler = (event: globalThis.KeyboardEvent) => {
+      if (editingImageId !== null) return;
       const command = resolveShortcutCommand(event, keybindings, {
         context: {
           terminalFocus: getTerminalFocusOwner() !== null,
@@ -2965,6 +2980,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     projectSelectionRequired,
     stashCurrentPrompt,
     terminalOpen,
+    editingImageId,
   ]);
 
   // ------------------------------------------------------------------
@@ -3685,6 +3701,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 pendingUserInputs.length === 0 &&
                 composerPreviewAnnotations.length > 0 && (
                   <ComposerPreviewAnnotationCards
+                    onEditImage={setEditingImageId}
                     annotations={composerPreviewAnnotations}
                     images={composerImages}
                     {...(supportsAttachmentUploads
@@ -3842,6 +3859,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                                 </TooltipPopup>
                               </Tooltip>
                             )}
+                            <Button
+                              variant="ghost"
+                              size="icon-xs"
+                              className="absolute bottom-1 right-1 bg-background/80 hover:bg-background/90"
+                              onClick={() => setEditingImageId(image.id)}
+                              aria-label={`Edit ${image.name}`}
+                              title="Edit image"
+                              disabled={isSendBusy}
+                            >
+                              <PencilIcon />
+                            </Button>
                             <Button
                               variant="ghost"
                               size="icon-xs"
@@ -4260,6 +4288,28 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           </div>
         </div>
       </div>
+      {editingImage && (
+        <Suspense fallback={null}>
+          <ImageAnnotationEditor
+            key={editingImage.id}
+            image={editingImage}
+            onClose={() => setEditingImageId(null)}
+            onSave={(file) => {
+              releaseAttachmentUpload(editingImage.id);
+              replaceComposerDraftImage(composerDraftTarget, editingImage.id, {
+                type: "image",
+                id: randomUUID(),
+                name: file.name,
+                mimeType: file.type,
+                sizeBytes: file.size,
+                file,
+                previewUrl: URL.createObjectURL(file),
+              });
+              setEditingImageId(null);
+            }}
+          />
+        </Suspense>
+      )}
     </form>
   );
 });

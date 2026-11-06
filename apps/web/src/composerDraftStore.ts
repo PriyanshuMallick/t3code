@@ -537,6 +537,11 @@ interface ComposerDraftStoreState {
   addImage: (threadRef: ComposerThreadTarget, image: ComposerImageAttachment) => void;
   addImages: (threadRef: ComposerThreadTarget, images: ComposerImageAttachment[]) => void;
   removeImage: (threadRef: ComposerThreadTarget, imageId: string) => void;
+  replaceImage: (
+    threadRef: ComposerThreadTarget,
+    imageId: string,
+    image: ComposerImageAttachment,
+  ) => void;
   addFiles: (threadRef: ComposerThreadTarget, files: ComposerFileAttachment[]) => void;
   removeFile: (threadRef: ComposerThreadTarget, fileId: string) => void;
   setFileUpload: (
@@ -3165,6 +3170,32 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               },
             };
           });
+        },
+        replaceImage: (threadRef, imageId, image) => {
+          const threadKey = resolveComposerDraftKey(get(), threadRef) ?? "";
+          const existing = get().draftsByThreadKey[threadKey];
+          const original = existing?.images.find((entry) => entry.id === imageId);
+          if (!existing || !original) {
+            revokeObjectPreviewUrl(image.previewUrl);
+            return;
+          }
+          revokeObjectPreviewUrl(original.previewUrl);
+          set((state) => ({
+            draftsByThreadKey: {
+              ...state.draftsByThreadKey,
+              [threadKey]: {
+                ...existing,
+                images: existing.images.map((entry) => (entry.id === imageId ? image : entry)),
+                previewAnnotations: existing.previewAnnotations.map((annotation) =>
+                  annotation.id === imageId ? { ...annotation, id: image.id } : annotation,
+                ),
+                persistedAttachments: existing.persistedAttachments.filter(
+                  (entry) => entry.id !== imageId,
+                ),
+                nonPersistedImageIds: existing.nonPersistedImageIds.filter((id) => id !== imageId),
+              },
+            },
+          }));
         },
         removeImage: (threadRef, imageId) => {
           const threadKey = resolveComposerDraftKey(get(), threadRef) ?? "";
