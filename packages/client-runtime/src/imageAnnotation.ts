@@ -188,10 +188,43 @@ export function mosaicMark(
   return { tool: "mosaic", region, cells };
 }
 
+export function imageTextSize(width: number, height: number): number {
+  return Math.max(18, Math.min(width, height) / 25);
+}
+
+/** Stroke width a mark renders with; marks saved without one use a size relative to the image. */
+export function imageMarkStrokeWidth(mark: ImageMark, width: number, height: number): number {
+  return (
+    ("strokeWidth" in mark ? mark.strokeWidth : undefined) ??
+    Math.max(2, Math.min(width, height) / 200)
+  );
+}
+
+/** Changes one mark's color or stroke width. Text takes color only; mosaic has no style. */
+export function styleImageMark(
+  edits: ImageEdits,
+  index: number,
+  style: { color: string } | { strokeWidth: number },
+): ImageEdits {
+  const mark = edits.marks[index];
+  if (!mark || mark.tool === "mosaic") return edits;
+  const color = "color" in style ? style.color : mark.color;
+  let next: ImageMark;
+  if (mark.tool === "text") {
+    if (color === mark.color) return edits;
+    next = { ...mark, color };
+  } else {
+    const strokeWidth = "strokeWidth" in style ? style.strokeWidth : mark.strokeWidth;
+    if (color === mark.color && strokeWidth === mark.strokeWidth) return edits;
+    next = { ...mark, color, strokeWidth };
+  }
+  return { ...edits, marks: edits.marks.map((entry, i) => (i === index ? next : entry)) };
+}
+
 export function imageMarkBounds(mark: ImageMark, width: number, height: number): ImageRegion {
   if ("region" in mark) return mark.region;
   if (mark.tool === "text") {
-    const fontSize = Math.max(18, Math.min(width, height) / 25);
+    const fontSize = imageTextSize(width, height);
     return {
       ...mark.point,
       width: Array.from(mark.text).length * fontSize * 0.7,
@@ -228,8 +261,7 @@ export function imageMarkAtPoint(
   for (let index = marks.length - 1; index >= 0; index--) {
     const mark = marks[index]!;
     if (mark.tool === "draw") {
-      const distance =
-        radius + (mark.strokeWidth ?? Math.max(2, Math.min(width, height) / 200)) / 2;
+      const distance = radius + imageMarkStrokeWidth(mark, width, height) / 2;
       if (
         mark.points.some(
           (end, i) => segmentDistance(point, mark.points[Math.max(0, i - 1)]!, end) <= distance,
@@ -250,6 +282,59 @@ export function imageMarkAtPoint(
   return -1;
 }
 
+export type ImageHandle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
+export const imageHandles: ReadonlyArray<ImageHandle> = [
+  "nw",
+  "n",
+  "ne",
+  "e",
+  "se",
+  "s",
+  "sw",
+  "w",
+];
+
+export function imageHandlePoint(region: ImageRegion, handle: ImageHandle): ImagePoint {
+  return {
+    x: handle.includes("w")
+      ? region.x
+      : handle.includes("e")
+        ? region.x + region.width
+        : region.x + region.width / 2,
+    y: handle.includes("n")
+      ? region.y
+      : handle.includes("s")
+        ? region.y + region.height
+        : region.y + region.height / 2,
+  };
+}
+
+/** Returns the resize handle of `region` within `radius` of `point`, if any. */
+export function imageHandleAtPoint(
+  region: ImageRegion,
+  point: ImagePoint,
+  radius: number,
+): ImageHandle | undefined {
+  return imageHandles.find((handle) => {
+    const at = imageHandlePoint(region, handle);
+    return Math.abs(at.x - point.x) <= radius && Math.abs(at.y - point.y) <= radius;
+  });
+}
+
+function resizeRegion(
+  region: ImageRegion,
+  handle: ImageHandle,
+  dx: number,
+  dy: number,
+  bounds: ImageRegion,
+): ImageRegion {
+  const left = region.x + (handle.includes("w") ? dx : 0);
+  const right = region.x + region.width + (handle.includes("e") ? dx : 0);
+  const top = region.y + (handle.includes("n") ? dy : 0);
+  const bottom = region.y + region.height + (handle.includes("s") ? dy : 0);
+  return imageSelection({ x: left, y: top }, { x: right, y: bottom }, bounds);
+}
+
 export interface ImageGesture {
   tool: Exclude<AnnotationTool, "text">;
   before: ImageEdits;
@@ -260,6 +345,7 @@ export interface ImageGesture {
   selected: number;
   width: number;
   height: number;
+  handle?: ImageHandle | undefined;
   eraser?: { point: ImagePoint; erased: Set<number> };
 }
 
@@ -268,13 +354,35 @@ export function applyImageGesture(
   end: ImagePoint,
   grid: MosaicGrid | null,
 ): ImageEdits {
-  const { before, tool, color, strokeWidth, width, height } = gesture;
+  const { before, tool, color, strokeWidth, width, height, handle } = gesture;
   const region = imageSelection(gesture.start, end, before.crop);
+  const dx = end.x - gesture.start.x,
+    dy = end.y - gesture.start.y;
+  if (tool === "crop") {
+    const { crop } = before;
+    if (dx === 0 && dy === 0) return before;
+    if (handle) {
+      const resized = resizeRegion(crop, handle, dx, dy, { x: 0, y: 0, width, height });
+      return resized.width < 2 || resized.height < 2 ? before : { ...before, crop: resized };
+    }
+    const inside =
+      gesture.start.x >= crop.x &&
+      gesture.start.x <= crop.x + crop.width &&
+      gesture.start.y >= crop.y &&
+      gesture.start.y <= crop.y + crop.height;
+    if (!inside) return before;
+    return {
+      ...before,
+      crop: {
+        ...crop,
+        x: Math.round(Math.max(0, Math.min(width - crop.width, crop.x + dx))),
+        y: Math.round(Math.max(0, Math.min(height - crop.height, crop.y + dy))),
+      },
+    };
+  }
   if (tool === "select") {
     const mark = before.marks[gesture.selected];
     if (!mark) return before;
-    const dx = end.x - gesture.start.x,
-      dy = end.y - gesture.start.y;
     if (dx === 0 && dy === 0) return before;
     let moved: ImageMark;
     if (mark.tool === "text")
@@ -285,7 +393,10 @@ export function applyImageGesture(
         points: mark.points.map((point) => ({ x: point.x + dx, y: point.y + dy })),
       };
     else {
-      const shifted = { ...mark.region, x: mark.region.x + dx, y: mark.region.y + dy };
+      const shifted = handle
+        ? resizeRegion(mark.region, handle, dx, dy, before.crop)
+        : { ...mark.region, x: mark.region.x + dx, y: mark.region.y + dy };
+      if (shifted.width < 2 || shifted.height < 2) return before;
       moved =
         mark.tool === "mosaic"
           ? grid
@@ -325,7 +436,6 @@ export function applyImageGesture(
       marks: [...before.marks, { tool, color, strokeWidth, points: [...gesture.points, end] }],
     };
   if (region.width < 2 || region.height < 2) return before;
-  if (tool === "crop") return { ...before, crop: region };
   if (tool === "mosaic")
     return grid
       ? { ...before, marks: [...before.marks, mosaicMark(region, grid, width, height)] }
@@ -353,6 +463,20 @@ function xml(value: string): string {
   );
 }
 
+/** Curves through segment midpoints so freehand strokes render without corners. */
+function smoothPath(points: ReadonlyArray<ImagePoint>): string {
+  const [first, ...rest] = points;
+  if (!first) return "";
+  const last = rest.at(-1) ?? first;
+  let path = `M${first.x} ${first.y}`;
+  for (let i = 0; i < rest.length - 1; i++) {
+    const control = rest[i]!;
+    const next = rest[i + 1]!;
+    path += ` Q${control.x} ${control.y} ${(control.x + next.x) / 2} ${(control.y + next.y) / 2}`;
+  }
+  return `${path} L${last.x} ${last.y}`;
+}
+
 export function imageMarkSvg(mark: ImageMark, imageWidth: number, imageHeight: number): string {
   if (mark.tool === "mosaic")
     return mark.cells
@@ -361,20 +485,16 @@ export function imageMarkSvg(mark: ImageMark, imageWidth: number, imageHeight: n
           `<rect x="${cell.x}" y="${cell.y}" width="${cell.width}" height="${cell.height}" fill="${xml(cell.color)}"/>`,
       )
       .join("");
-  const width =
-    (mark.tool === "box" || mark.tool === "circle" || mark.tool === "draw"
-      ? mark.strokeWidth
-      : undefined) ?? Math.max(2, Math.min(imageWidth, imageHeight) / 200);
-  const stroke = `stroke="${xml(mark.color)}" stroke-width="${width}" fill="none" stroke-linecap="round" stroke-linejoin="round"`;
+  const stroke = `stroke="${xml(mark.color)}" stroke-width="${imageMarkStrokeWidth(mark, imageWidth, imageHeight)}" fill="none" stroke-linecap="round" stroke-linejoin="round"`;
   switch (mark.tool) {
     case "box":
       return `<rect x="${mark.region.x}" y="${mark.region.y}" width="${mark.region.width}" height="${mark.region.height}" ${stroke}/>`;
     case "circle":
       return `<ellipse cx="${mark.region.x + mark.region.width / 2}" cy="${mark.region.y + mark.region.height / 2}" rx="${mark.region.width / 2}" ry="${mark.region.height / 2}" ${stroke}/>`;
     case "draw":
-      return `<polyline points="${mark.points.map((point) => `${point.x},${point.y}`).join(" ")}" ${stroke}/>`;
+      return `<path d="${smoothPath(mark.points)}" ${stroke}/>`;
     case "text":
-      return `<text x="${mark.point.x}" y="${mark.point.y}" dominant-baseline="hanging" font-family="sans-serif" font-size="${Math.max(18, Math.min(imageWidth, imageHeight) / 25)}" font-weight="600" fill="${xml(mark.color)}" stroke="#111111" stroke-width="${width / 2}" paint-order="stroke">${xml(mark.text)}</text>`;
+      return `<text x="${mark.point.x}" y="${mark.point.y}" dominant-baseline="hanging" font-family="sans-serif" font-size="${imageTextSize(imageWidth, imageHeight)}" font-weight="600" fill="${xml(mark.color)}">${xml(mark.text)}</text>`;
   }
 }
 

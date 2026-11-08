@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useId, useRef, useState, type PointerEvent } from "react";
 import {
   CircleIcon,
   CropIcon,
@@ -10,7 +10,7 @@ import {
   XIcon,
   MousePointer2Icon,
   EraserIcon,
-  Grid2X2Icon,
+  DropletIcon,
   PlusIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -21,8 +21,14 @@ import {
   imageMarkSvg,
   imageMarkBounds,
   imageMarkAtPoint,
+  imageMarkStrokeWidth,
   imageAnnotationColors,
+  imageHandleAtPoint,
+  imageHandlePoint,
+  imageHandles,
+  imageTextSize,
   applyImageGesture,
+  styleImageMark,
   packImageHistory,
   unpackImageHistory,
   mosaicGridSize,
@@ -32,6 +38,7 @@ import {
   type ImageEdits,
   type ImageGesture,
   type ImagePoint,
+  type ImageRegion,
   type MosaicGrid,
 } from "@t3tools/client-runtime/image-annotation";
 import { PROVIDER_SEND_TURN_MAX_IMAGE_BYTES } from "@t3tools/contracts";
@@ -48,21 +55,58 @@ import {
   AlertDialogDescription,
   AlertDialogFooter,
 } from "../ui/alert-dialog";
-import { Input } from "../ui/input";
 import { ToggleGroup, Toggle } from "../ui/toggle-group";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import "./ImageAnnotationEditor.css";
 
 const tools = [
   { value: "select", label: "Move", icon: MousePointer2Icon },
   { value: "crop", label: "Crop", icon: CropIcon },
   { value: "box", label: "Box", icon: SquareIcon },
-  { value: "circle", label: "Circle", icon: CircleIcon },
+  { value: "circle", label: "Ellipse", icon: CircleIcon },
   { value: "draw", label: "Draw", icon: PencilIcon },
   { value: "text", label: "Text", icon: TypeIcon },
   { value: "erase", label: "Eraser", icon: EraserIcon },
-  { value: "mosaic", label: "Mosaic", icon: Grid2X2Icon },
+  { value: "mosaic", label: "Mosaic", icon: DropletIcon },
 ] as const;
 type LeaveAction = "close" | -1 | 1;
+const handleSize = 10;
+
+function IconTooltip({
+  label,
+  render,
+  children,
+}: {
+  label: string;
+  render: React.ReactElement;
+  children: React.ReactNode;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger render={render}>{children}</TooltipTrigger>
+      <TooltipPopup side="bottom">{label}</TooltipPopup>
+    </Tooltip>
+  );
+}
+
+function ResizeHandles({ region, size }: { region: ImageRegion; size: number }) {
+  return imageHandles.map((handle) => {
+    const at = imageHandlePoint(region, handle);
+    return (
+      <rect
+        key={handle}
+        x={at.x - size / 2}
+        y={at.y - size / 2}
+        width={size}
+        height={size}
+        fill="white"
+        stroke="#181a1a"
+        strokeWidth={size / 8}
+        style={{ cursor: `${handle}-resize` }}
+      />
+    );
+  });
+}
 
 export function ImageAnnotationEditor({
   image,
@@ -93,6 +137,7 @@ export function ImageAnnotationEditor({
     left: number;
     top: number;
   } | null>(null);
+  const [svgSize, setSvgSize] = useState({ width: 1, height: 1 });
   const [pending, setPending] = useState<ImageEdits | null>(null);
   const [selected, setSelected] = useState(-1);
   const [saving, setSaving] = useState(false);
@@ -100,10 +145,37 @@ export function ImageAnnotationEditor({
   const [leaveAction, setLeaveAction] = useState<LeaveAction | null>(null);
   const gesture = useRef<(ImageGesture & { pointerId: number }) | null>(null);
   const savedEdits = useRef<ImageEdits | null>(null);
+  const lastStyle = useRef<{ edits: ImageEdits; mark: number; key: string } | null>(null);
   const colorInput = useRef<HTMLInputElement | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const clipId = useId();
   const edits = history[historyIndex];
   const displayed = pending ?? edits;
+  const view =
+    source && tool === "crop"
+      ? { x: 0, y: 0, width: source.width, height: source.height }
+      : edits?.crop;
+  // Image units per screen pixel, so handles and text keep their on-screen size.
+  const pixel = view ? Math.max(view.width / svgSize.width, view.height / svgSize.height) : 1;
   const dirty = !!edits && (edits !== savedEdits.current || !!(textAnchor && text.trim()));
+  const selectedMark = tool === "select" ? edits?.marks[selected] : undefined;
+  const styledMark = selectedMark?.tool === "mosaic" ? undefined : selectedMark;
+  const strokedMark = styledMark?.tool === "text" ? undefined : styledMark;
+  // Image units per thickness step; the slider's 1-24 scale maps to stroke width by image size.
+  const strokeUnit = source ? Math.min(source.width, source.height) / 800 : 1;
+  const shownColor = styledMark?.color ?? color;
+  const shownThickness =
+    strokedMark && source
+      ? Math.max(
+          1,
+          Math.min(
+            24,
+            Math.round(imageMarkStrokeWidth(strokedMark, source.width, source.height) / strokeUnit),
+          ),
+        )
+      : thickness;
+  const showColors = ["box", "circle", "draw", "text"].includes(tool) || !!styledMark;
+  const showThickness = ["box", "circle", "draw", "erase"].includes(tool) || !!strokedMark;
 
   useEffect(() => {
     let cancelled = false;
@@ -150,16 +222,43 @@ export function ImageAnnotationEditor({
     };
   }, [image.file, image.annotationDocument]);
 
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setSvgSize({ width: entry.contentRect.width, height: entry.contentRect.height });
+    });
+    observer.observe(svg);
+    return () => observer.disconnect();
+  }, [source]);
+
   function commit(next: ImageEdits) {
     if (next === edits) return;
     setHistory([...history.slice(0, historyIndex + 1), next]);
     setHistoryIndex(historyIndex + 1);
   }
   function changeHistory(index: number) {
+    lastStyle.current = null;
     setHistoryIndex(index);
     setSelected(-1);
     setTextAnchor(null);
     setText("");
+  }
+  /** Restyles the selected mark; repeated changes of one property, like a slider drag, share an undo step. */
+  function restyle(style: { color: string } | { strokeWidth: number }) {
+    if (!edits || !styledMark) return;
+    const next = styleImageMark(edits, selected, style);
+    if (next === edits) return;
+    const key = Object.keys(style)[0]!;
+    const last = lastStyle.current;
+    if (last?.edits === edits && last.mark === selected && last.key === key)
+      setHistory([...history.slice(0, historyIndex), next]);
+    else commit(next);
+    lastStyle.current = { edits: next, mark: selected, key };
+  }
+  function chooseColor(value: string) {
+    setColor(value);
+    restyle({ color: value });
   }
   function placeText() {
     if (edits && textAnchor && text.trim()) {
@@ -185,20 +284,19 @@ export function ImageAnnotationEditor({
     if (dirty) setLeaveAction(action);
     else leave(action);
   }
-  function point(event: PointerEvent<SVGSVGElement>): ImagePoint {
+  function point(event: { clientX: number; clientY: number }, svg: SVGSVGElement): ImagePoint {
     const mapped = new DOMPoint(event.clientX, event.clientY).matrixTransform(
-      event.currentTarget.getScreenCTM()!.inverse(),
+      svg.getScreenCTM()!.inverse(),
     );
-    const crop = edits!.crop;
     return {
-      x: Math.max(crop.x, Math.min(crop.x + crop.width, mapped.x)),
-      y: Math.max(crop.y, Math.min(crop.y + crop.height, mapped.y)),
+      x: Math.max(view!.x, Math.min(view!.x + view!.width, mapped.x)),
+      y: Math.max(view!.y, Math.min(view!.y + view!.height, mapped.y)),
     };
   }
   function finishGesture(event: PointerEvent<SVGSVGElement>) {
     const active = gesture.current;
     if (!active || active.pointerId !== event.pointerId) return;
-    const next = applyImageGesture(active, point(event), grid);
+    const next = applyImageGesture(active, point(event, event.currentTarget), grid);
     commit(next);
     if (active.tool === "box" || active.tool === "circle" || active.tool === "mosaic") {
       setSelected(next === active.before ? -1 : next.marks.length - 1);
@@ -298,7 +396,10 @@ export function ImageAnnotationEditor({
       } else if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
-        requestLeave("close");
+        if (textAnchor) {
+          setTextAnchor(null);
+          setText("");
+        } else requestLeave("close");
       } else if (
         !input &&
         imageCount > 1 &&
@@ -332,6 +433,7 @@ export function ImageAnnotationEditor({
     edits,
     saving,
     imageCount,
+    textAnchor,
   ]);
 
   const bounds =
@@ -353,17 +455,21 @@ export function ImageAnnotationEditor({
           >
             <DialogTitle className="sr-only">Edit image</DialogTitle>
             <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-7 sm:py-5">
-              <Button
-                variant="ghost"
-                size="icon-lg"
-                className="rounded-full"
-                aria-label="Close image editor"
-                title="Close"
-                onClick={() => requestLeave("close")}
-                disabled={saving}
+              <IconTooltip
+                label="Close"
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon-lg"
+                    className="rounded-full"
+                    aria-label="Close image editor"
+                    onClick={() => requestLeave("close")}
+                    disabled={saving}
+                  />
+                }
               >
                 <XIcon />
-              </Button>
+              </IconTooltip>
               <ToggleGroup
                 value={[tool]}
                 onValueChange={(values) => {
@@ -380,41 +486,53 @@ export function ImageAnnotationEditor({
                 size="lg"
               >
                 {tools.map(({ value, label, icon: Icon }) => (
-                  <Toggle
+                  <IconTooltip
                     key={value}
-                    value={value}
-                    aria-label={label}
-                    title={label}
-                    className="shrink-0 rounded-full"
-                    disabled={value === "mosaic" && !grid}
+                    label={label}
+                    render={
+                      <Toggle
+                        value={value}
+                        aria-label={label}
+                        className="shrink-0 rounded-full"
+                        disabled={value === "mosaic" && !grid}
+                      />
+                    }
                   >
                     <Icon />
-                  </Toggle>
+                  </IconTooltip>
                 ))}
               </ToggleGroup>
               <div className="flex items-center gap-2 sm:gap-3">
-                <Button
-                  variant="ghost"
-                  size="icon-lg"
-                  className="rounded-full"
-                  title="Undo"
-                  aria-label="Undo"
-                  onClick={() => changeHistory(historyIndex - 1)}
-                  disabled={historyIndex === 0 || saving}
+                <IconTooltip
+                  label="Undo"
+                  render={
+                    <Button
+                      variant="ghost"
+                      size="icon-lg"
+                      className="rounded-full"
+                      aria-label="Undo"
+                      onClick={() => changeHistory(historyIndex - 1)}
+                      disabled={historyIndex === 0 || saving}
+                    />
+                  }
                 >
                   <Undo2Icon />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon-lg"
-                  className="rounded-full"
-                  title="Redo"
-                  aria-label="Redo"
-                  onClick={() => changeHistory(historyIndex + 1)}
-                  disabled={historyIndex >= history.length - 1 || saving}
+                </IconTooltip>
+                <IconTooltip
+                  label="Redo"
+                  render={
+                    <Button
+                      variant="ghost"
+                      size="icon-lg"
+                      className="rounded-full"
+                      aria-label="Redo"
+                      onClick={() => changeHistory(historyIndex + 1)}
+                      disabled={historyIndex >= history.length - 1 || saving}
+                    />
+                  }
                 >
                   <Redo2Icon />
-                </Button>
+                </IconTooltip>
                 <Button
                   variant="secondary"
                   className="rounded-full px-6"
@@ -426,23 +544,29 @@ export function ImageAnnotationEditor({
               </div>
             </header>
             <div className="relative flex min-h-0 flex-1 items-center justify-center px-5 py-4 sm:px-16 sm:py-6">
-              {source && edits && displayed ? (
+              {source && edits && displayed && view ? (
                 <svg
+                  ref={svgRef}
                   role="img"
                   aria-label="Image editing canvas"
-                  viewBox={`${edits.crop.x} ${edits.crop.y} ${edits.crop.width} ${edits.crop.height}`}
-                  width={edits.crop.width}
-                  height={edits.crop.height}
-                  className={`h-full w-full touch-none select-none ${tool === "select" ? "cursor-move" : "cursor-crosshair"}`}
+                  viewBox={`${view.x} ${view.y} ${view.width} ${view.height}`}
+                  width={view.width}
+                  height={view.height}
+                  className={`h-full w-full touch-none overflow-visible select-none ${tool === "select" || tool === "crop" ? "cursor-move" : tool === "text" ? "cursor-text" : "cursor-crosshair"}`}
                   onPointerDown={(event) => {
                     if (saving || event.button !== 0 || gesture.current) return;
                     event.preventDefault();
-                    const start = point(event);
+                    const start = point(event, event.currentTarget);
                     if (tool === "text") {
+                      if (textAnchor && text.trim()) {
+                        placeText();
+                        return;
+                      }
+                      const box = event.currentTarget.parentElement!.getBoundingClientRect();
                       setTextAnchor({
                         point: start,
-                        left: Math.max(16, Math.min(innerWidth - 256, event.clientX)),
-                        top: Math.min(innerHeight - 144, event.clientY),
+                        left: event.clientX - box.left,
+                        top: event.clientY - box.top,
                       });
                       return;
                     }
@@ -453,12 +577,19 @@ export function ImageAnnotationEditor({
                       source.height,
                       Math.max(6, source.width / 150),
                     );
+                    const handle =
+                      tool === "crop"
+                        ? imageHandleAtPoint(edits.crop, start, handleSize * pixel)
+                        : selectedMark && "region" in selectedMark
+                          ? imageHandleAtPoint(selectedMark.region, start, handleSize * pixel)
+                          : undefined;
                     if (tool === "select") {
                       const element =
                         event.target instanceof Element
                           ? event.target.closest("[data-mark-index]")
                           : null;
-                      if (element) hit = Number(element.getAttribute("data-mark-index"));
+                      if (handle) hit = selected;
+                      else if (element) hit = Number(element.getAttribute("data-mark-index"));
                       setSelected(hit);
                     } else setSelected(-1);
                     event.currentTarget.setPointerCapture(event.pointerId);
@@ -468,13 +599,11 @@ export function ImageAnnotationEditor({
                       points: [start],
                       before: edits,
                       color,
-                      strokeWidth: Math.max(
-                        1,
-                        ((Math.min(source.width, source.height) / 200) * thickness) / 4,
-                      ),
+                      strokeWidth: Math.max(1, strokeUnit * thickness),
                       selected: hit,
                       width: source.width,
                       height: source.height,
+                      handle,
                       pointerId: event.pointerId,
                     };
                     if (tool === "erase")
@@ -483,9 +612,13 @@ export function ImageAnnotationEditor({
                   onPointerMove={(event) => {
                     const active = gesture.current;
                     if (!active || active.pointerId !== event.pointerId) return;
-                    const end = point(event);
-                    if (active.tool === "draw") active.points.push(end);
-                    setPending(applyImageGesture(active, end, grid));
+                    const svg = event.currentTarget;
+                    if (active.tool === "draw") {
+                      const samples = event.nativeEvent.getCoalescedEvents?.() ?? [];
+                      for (const sample of samples.length ? samples : [event])
+                        active.points.push(point(sample, svg));
+                    }
+                    setPending(applyImageGesture(active, point(event, svg), grid));
                   }}
                   onPointerUp={finishGesture}
                   onPointerCancel={() => {
@@ -493,16 +626,22 @@ export function ImageAnnotationEditor({
                     setPending(null);
                   }}
                 >
-                  <image href={source.url} width={source.width} height={source.height} />
-                  {displayed.marks.map((mark, index) => (
-                    <g
-                      key={index}
-                      data-mark-index={index}
-                      dangerouslySetInnerHTML={{
-                        __html: imageMarkSvg(mark, source.width, source.height),
-                      }}
-                    />
-                  ))}
+                  {/* The canvas box rarely matches the crop's aspect ratio, so hide what lies outside the crop. */}
+                  <clipPath id={clipId}>
+                    <rect {...view} />
+                  </clipPath>
+                  <g clipPath={`url(#${clipId})`}>
+                    <image href={source.url} width={source.width} height={source.height} />
+                    {displayed.marks.map((mark, index) => (
+                      <g
+                        key={index}
+                        data-mark-index={index}
+                        dangerouslySetInnerHTML={{
+                          __html: imageMarkSvg(mark, source.width, source.height),
+                        }}
+                      />
+                    ))}
+                  </g>
                   {bounds && (
                     <rect
                       {...bounds}
@@ -513,15 +652,27 @@ export function ImageAnnotationEditor({
                       strokeDasharray={`${source.width / 150} ${source.width / 250}`}
                     />
                   )}
-                  {gesture.current?.tool === "crop" && pending && (
-                    <rect
-                      {...pending.crop}
-                      pointerEvents="none"
-                      fill="white"
-                      fillOpacity={0.1}
-                      stroke="white"
-                      strokeWidth={Math.max(1, source.width / 700)}
-                    />
+                  {tool === "select" && bounds && "region" in displayed.marks[selected]! && (
+                    <ResizeHandles region={bounds} size={handleSize * pixel} />
+                  )}
+                  {tool === "crop" && (
+                    <>
+                      <path
+                        d={`M0 0H${source.width}V${source.height}H0Z M${displayed.crop.x} ${displayed.crop.y}h${displayed.crop.width}v${displayed.crop.height}h${-displayed.crop.width}Z`}
+                        fillRule="evenodd"
+                        fill="black"
+                        fillOpacity={0.55}
+                        className="cursor-default"
+                      />
+                      <rect
+                        {...displayed.crop}
+                        pointerEvents="none"
+                        fill="none"
+                        stroke="white"
+                        strokeWidth={1.5 * pixel}
+                      />
+                      <ResizeHandles region={displayed.crop} size={handleSize * pixel} />
+                    </>
                   )}
                 </svg>
               ) : (
@@ -529,38 +680,11 @@ export function ImageAnnotationEditor({
                   {error ? "Image unavailable" : "Opening image..."}
                 </p>
               )}
-              {imageCount > 1 && (
-                <>
-                  <Button
-                    variant="ghost"
-                    size="icon-lg"
-                    className="absolute left-1 rounded-full"
-                    aria-label="Previous image"
-                    onClick={() => requestLeave(-1)}
-                    disabled={saving}
-                  >
-                    <ChevronLeftIcon />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon-lg"
-                    className="absolute right-1 rounded-full"
-                    aria-label="Next image"
-                    onClick={() => requestLeave(1)}
-                    disabled={saving}
-                  >
-                    <ChevronRightIcon />
-                  </Button>
-                </>
-              )}
-            </div>
-            <footer className="flex shrink-0 flex-col items-center justify-center gap-3 px-5 pb-5 pt-2 sm:pb-7">
-              {textAnchor && (
-                <Input
+              {source && textAnchor && (
+                <input
                   key={`${textAnchor.left}:${textAnchor.top}`}
                   autoFocus
                   aria-label="Annotation text"
-                  placeholder="Type text"
                   value={text}
                   onChange={(event) => setText(event.target.value)}
                   disabled={saving}
@@ -570,90 +694,139 @@ export function ImageAnnotationEditor({
                       placeText();
                     }
                   }}
-                  className="absolute w-60 border-white/40"
-                  style={{ left: textAnchor.left, top: textAnchor.top, color }}
+                  className="absolute border-0 bg-transparent p-0 font-semibold leading-none outline-none"
+                  style={{
+                    left: textAnchor.left,
+                    top: textAnchor.top,
+                    width: `${text.length + 1}ch`,
+                    color,
+                    fontFamily: "sans-serif",
+                    fontSize: imageTextSize(source.width, source.height) / pixel,
+                  }}
                 />
               )}
-              {tool === "text" && !textAnchor && (
-                <p className="text-xs text-muted-foreground">Click the image to add text</p>
-              )}
-              {tool === "select" && selected >= 0 && (
-                <p className="text-xs text-muted-foreground">Drag the selected mark to move it</p>
-              )}
-              {tool === "erase" && (
-                <p className="text-xs text-muted-foreground">Drag over marks to remove them</p>
-              )}
-              {tool === "crop" && (
-                <p className="text-xs text-muted-foreground">Drag over the area to keep</p>
-              )}
-              {tool !== "crop" && tool !== "mosaic" && tool !== "erase" && (
-                <div
-                  className="flex max-w-full items-center gap-3 overflow-x-auto px-2 py-2"
-                  role="group"
-                  aria-label="Annotation color"
-                >
-                  {[
-                    ...imageAnnotationColors,
-                    ...customColors.map((value) => ({ name: value, value })),
-                  ].map((entry) => (
-                    <button
-                      key={entry.value}
-                      type="button"
-                      aria-label={entry.name}
-                      aria-pressed={color === entry.value}
-                      disabled={saving}
-                      className="size-6 shrink-0 rounded-full border border-white/15 outline-offset-4 focus-visible:outline-2 aria-pressed:outline-2 aria-pressed:outline-white/70"
-                      style={{ backgroundColor: entry.value }}
-                      onClick={() => setColor(entry.value)}
-                    />
-                  ))}
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    aria-label="Add custom color"
-                    title="Add custom color"
-                    className="shrink-0 rounded-full"
-                    onClick={() => colorInput.current?.click()}
-                    disabled={saving}
+              {imageCount > 1 && (
+                <>
+                  <IconTooltip
+                    label="Previous image"
+                    render={
+                      <Button
+                        variant="ghost"
+                        size="icon-lg"
+                        className="absolute left-1 rounded-full"
+                        aria-label="Previous image"
+                        onClick={() => requestLeave(-1)}
+                        disabled={saving}
+                      />
+                    }
                   >
-                    <PlusIcon />
-                  </Button>
-                  <input
-                    ref={colorInput}
-                    type="color"
-                    aria-label="Custom color"
-                    className="sr-only"
-                    value={color}
-                    onChange={(event) => {
-                      const value = event.target.value;
-                      setColor(value);
-                      if (
-                        ![
-                          ...imageAnnotationColors.map((entry) => entry.value),
-                          ...customColors,
-                        ].includes(value)
-                      )
-                        setCustomColors([...customColors, value]);
-                    }}
-                  />
-                </div>
+                    <ChevronLeftIcon />
+                  </IconTooltip>
+                  <IconTooltip
+                    label="Next image"
+                    render={
+                      <Button
+                        variant="ghost"
+                        size="icon-lg"
+                        className="absolute right-1 rounded-full"
+                        aria-label="Next image"
+                        onClick={() => requestLeave(1)}
+                        disabled={saving}
+                      />
+                    }
+                  >
+                    <ChevronRightIcon />
+                  </IconTooltip>
+                </>
               )}
-              {(["draw", "box", "circle", "erase"] as AnnotationTool[]).includes(tool) && (
-                <label className="flex items-center gap-3 text-xs text-muted-foreground">
-                  Thickness{" "}
-                  <input
-                    type="range"
-                    aria-label="Stroke thickness"
-                    min={1}
-                    max={24}
-                    value={thickness}
-                    onChange={(event) => setThickness(Number(event.target.value))}
-                    className="w-40 accent-white"
+            </div>
+            <footer className="flex shrink-0 flex-col items-center justify-center gap-3 px-5 pb-5 pt-2 sm:pb-7">
+              {/* Hints and controls keep their space so the canvas does not shift between tools. */}
+              <p className="h-4 text-xs text-muted-foreground">
+                {tool === "text" && !textAnchor
+                  ? "Click the image to add text"
+                  : tool === "select" && selected >= 0
+                    ? "Drag the selected mark to move it"
+                    : tool === "erase"
+                      ? "Drag over marks to remove them"
+                      : tool === "crop"
+                        ? "Drag the handles or the crop area to adjust it"
+                        : ""}
+              </p>
+              <div
+                className={`flex max-w-full items-center gap-3 overflow-x-auto px-2 py-2 ${showColors ? "" : "invisible"}`}
+                role="group"
+                aria-label="Annotation color"
+              >
+                {[
+                  ...imageAnnotationColors,
+                  ...customColors.map((value) => ({ name: value, value })),
+                ].map((entry) => (
+                  <button
+                    key={entry.value}
+                    type="button"
+                    aria-label={entry.name}
+                    aria-pressed={shownColor === entry.value}
                     disabled={saving}
+                    className="size-6 shrink-0 rounded-full border border-white/15 outline-offset-4 focus-visible:outline-2 aria-pressed:outline-2 aria-pressed:outline-white/70"
+                    style={{ backgroundColor: entry.value }}
+                    onClick={() => chooseColor(entry.value)}
                   />
-                  <span className="w-5 tabular-nums">{thickness}</span>
-                </label>
-              )}
+                ))}
+                <IconTooltip
+                  label="Add custom color"
+                  render={
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      aria-label="Add custom color"
+                      className="shrink-0 rounded-full"
+                      onClick={() => colorInput.current?.click()}
+                      disabled={saving}
+                    />
+                  }
+                >
+                  <PlusIcon />
+                </IconTooltip>
+                <input
+                  ref={colorInput}
+                  type="color"
+                  aria-label="Custom color"
+                  className="sr-only"
+                  value={shownColor}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    chooseColor(value);
+                    if (
+                      ![
+                        ...imageAnnotationColors.map((entry) => entry.value),
+                        ...customColors,
+                      ].includes(value)
+                    )
+                      setCustomColors([...customColors, value]);
+                  }}
+                />
+              </div>
+              <label
+                className={`flex items-center gap-3 text-xs text-muted-foreground ${showThickness ? "" : "invisible"}`}
+              >
+                Thickness{" "}
+                <input
+                  type="range"
+                  aria-label="Stroke thickness"
+                  min={1}
+                  max={24}
+                  value={shownThickness}
+                  onChange={(event) => {
+                    const value = Number(event.target.value);
+                    setThickness(value);
+                    restyle({ strokeWidth: Math.max(1, strokeUnit * value) });
+                  }}
+                  className="w-40 accent-white"
+                  disabled={saving}
+                />
+                <span className="w-5 tabular-nums">{shownThickness}</span>
+              </label>
               {imageCount > 1 && (
                 <p className="text-xs text-muted-foreground">
                   {imageIndex + 1} / {imageCount}

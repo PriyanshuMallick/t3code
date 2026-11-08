@@ -9,9 +9,15 @@ attach text files, PDFs, ZIP archives, and other files. Each file can be up to t
 by the server, capped at 50 MB. Each message can contain up to eight attachments in total. Files
 upload directly to the environment, where your agent can read, copy, or edit them by their file path.
 
-Before sending, select an image attachment to open the editor. Crop, draw, add text or shapes,
-erase marks, or cover an area with mosaic. Drag text and shapes with the Move tool. Choose a color
-from the palette or add a custom color with the plus button, and adjust stroke thickness with the slider.
+Before sending, select an image attachment to open the editor. Crop, draw, add text, boxes, or
+ellipses, erase marks, or cover an area with mosaic. The Crop tool shows the whole image with the crop area on
+top. Drag its handles to resize it, or drag inside it to move it. To add text, click or tap where it
+should go, type, and press Enter. Drag text and shapes with the Move tool, and drag a selected shape's
+handles to resize it. Choose a color from the palette or add a custom color with the plus
+button, and adjust stroke thickness with the slider. With the Move tool, these controls show the
+selected mark's color and thickness, and changing them restyles that mark. Text takes a color only,
+and mosaic has no style. Undo reverts a restyle, and the new color or thickness also applies to
+what you draw next.
 
 Use the arrows to switch between draft images. On web and desktop, the left and right arrow keys
 switch images, and Escape closes the editor. If you have unsaved changes, choose Save, Discard, or

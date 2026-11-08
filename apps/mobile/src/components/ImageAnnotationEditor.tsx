@@ -11,23 +11,30 @@ import {
   View,
   type GestureResponderEvent,
 } from "react-native";
-import Svg, { Rect, SvgXml, Image as SvgImage } from "react-native-svg";
+import Svg, { Path, Rect, SvgXml, Image as SvgImage } from "react-native-svg";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { WebView } from "react-native-webview";
 import {
   applyImageGesture,
   imageAnnotationColors,
+  imageHandleAtPoint,
+  imageHandlePoint,
+  imageHandles,
   imageMarkAtPoint,
   imageMarkBounds,
+  imageMarkStrokeWidth,
   imageMarkSvg,
+  imageTextSize,
   mosaicGridColors,
   mosaicGridSize,
   packImageHistory,
+  styleImageMark,
   unpackImageHistory,
   type AnnotationTool,
   type ImageEdits,
   type ImageGesture,
   type ImagePoint,
+  type ImageRegion,
   type MosaicGrid,
 } from "@t3tools/client-runtime/image-annotation";
 import { PROVIDER_SEND_TURN_MAX_IMAGE_BYTES } from "@t3tools/contracts";
@@ -44,7 +51,7 @@ import IconSquare from "@tabler/icons-react-native/IconSquare";
 import IconCircle from "@tabler/icons-react-native/IconCircle";
 import IconHandMove from "@tabler/icons-react-native/IconHandMove";
 import IconEraser from "@tabler/icons-react-native/IconEraser";
-import IconGridDots from "@tabler/icons-react-native/IconGridDots";
+import IconBlur from "@tabler/icons-react-native/IconBlur";
 import IconChevronLeft from "@tabler/icons-react-native/IconChevronLeft";
 import IconChevronRight from "@tabler/icons-react-native/IconChevronRight";
 import IconPlus from "@tabler/icons-react-native/IconPlus";
@@ -55,10 +62,30 @@ const tools = [
   { value: "draw", label: "Draw", icon: IconPencil },
   { value: "text", label: "Text", icon: IconTypography },
   { value: "box", label: "Box", icon: IconSquare },
-  { value: "circle", label: "Circle", icon: IconCircle },
+  { value: "circle", label: "Ellipse", icon: IconCircle },
   { value: "erase", label: "Eraser", icon: IconEraser },
-  { value: "mosaic", label: "Mosaic", icon: IconGridDots },
+  { value: "mosaic", label: "Mosaic", icon: IconBlur },
 ] as const;
+const handleSize = 14;
+const handlePadding = (handleSize * 9) / 16;
+
+function ResizeHandles({ region, size }: { region: ImageRegion; size: number }) {
+  return imageHandles.map((handle) => {
+    const at = imageHandlePoint(region, handle);
+    return (
+      <Rect
+        key={handle}
+        x={at.x - size / 2}
+        y={at.y - size / 2}
+        width={size}
+        height={size}
+        fill="#ffffff"
+        stroke="#181a1a"
+        strokeWidth={size / 8}
+      />
+    );
+  });
+}
 
 function MosaicSampler({
   source,
@@ -148,6 +175,7 @@ export function ImageAnnotationEditor({
   const [thickness, setThickness] = useState(4);
   const [sliderWidth, setSliderWidth] = useState(1);
   const [text, setText] = useState("");
+  const [textAnchor, setTextAnchor] = useState<ImagePoint | null>(null);
   const [pending, setPending] = useState<ImageEdits | null>(null);
   const [selected, setSelected] = useState(-1);
   const [grid, setGrid] = useState<MosaicGrid | null>(null);
@@ -158,31 +186,47 @@ export function ImageAnnotationEditor({
   const gesture = useRef<ImageGesture | null>(null);
   const savedEdits = useRef<ImageEdits | null>(null);
   const confirming = useRef(false);
+  const lastStyle = useRef<{ edits: ImageEdits; mark: number; key: string } | null>(null);
   const edits = history[historyIndex];
   const draftText =
-    edits && text.trim()
-      ? {
-          tool: "text" as const,
-          color,
-          text: text.trim(),
-          point: {
-            x: edits.crop.x + edits.crop.width * 0.2,
-            y: edits.crop.y + edits.crop.height * 0.5,
-          },
-        }
+    textAnchor && text.trim()
+      ? { tool: "text" as const, color, text: text.trim(), point: textAnchor }
       : null;
-  const displayed =
-    pending ?? (edits && draftText ? { ...edits, marks: [...edits.marks, draftText] } : edits);
+  const displayed = pending ?? edits;
+  const marksXml =
+    size && displayed
+      ? `<svg>${displayed.marks.map((mark) => imageMarkSvg(mark, size.width, size.height)).join("")}</svg>`
+      : "";
   const bounds =
     size && displayed?.marks[selected]
       ? imageMarkBounds(displayed.marks[selected]!, size.width, size.height)
       : null;
-  const canvasSize = edits
+  const view =
+    size && tool === "crop" ? { x: 0, y: 0, width: size.width, height: size.height } : edits?.crop;
+  const canvasSize = view
     ? {
-        width: Math.min(layout.width, (layout.height * edits.crop.width) / edits.crop.height),
-        height: Math.min(layout.height, (layout.width * edits.crop.height) / edits.crop.width),
+        width: Math.min(layout.width, (layout.height * view.width) / view.height),
+        height: Math.min(layout.height, (layout.width * view.height) / view.width),
       }
     : layout;
+  // Image units per screen point, so handles and text keep their on-screen size.
+  const pixel = view ? view.width / canvasSize.width : 1;
+  const selectedMark = tool === "select" ? edits?.marks[selected] : undefined;
+  const styledMark = selectedMark?.tool === "mosaic" ? undefined : selectedMark;
+  const strokedMark = styledMark?.tool === "text" ? undefined : styledMark;
+  const shownColor = styledMark?.color ?? color;
+  const shownThickness =
+    strokedMark && size
+      ? Math.max(
+          1,
+          Math.min(
+            24,
+            Math.round(imageMarkStrokeWidth(strokedMark, size.width, size.height) / pixel),
+          ),
+        )
+      : thickness;
+  const showColors = ["box", "circle", "draw", "text"].includes(tool) || !!styledMark;
+  const showThickness = ["box", "circle", "draw", "erase"].includes(tool) || !!strokedMark;
 
   useEffect(() => {
     let cancelled = false;
@@ -215,25 +259,56 @@ export function ImageAnnotationEditor({
     setHistoryIndex(historyIndex + 1);
   }
   function changeHistory(index: number) {
+    lastStyle.current = null;
     setHistoryIndex(index);
     setSelected(-1);
+    setTextAnchor(null);
+    setText("");
+  }
+  /** Restyles the selected mark; repeated changes of one property, like a slider drag, share an undo step. */
+  function restyle(style: { color: string } | { strokeWidth: number }) {
+    if (!edits || !styledMark) return;
+    const next = styleImageMark(edits, selected, style);
+    if (next === edits) return;
+    const key = Object.keys(style)[0]!;
+    const last = lastStyle.current;
+    if (last?.edits === edits && last.mark === selected && last.key === key)
+      setHistory([...history.slice(0, historyIndex), next]);
+    else commit(next);
+    lastStyle.current = { edits: next, mark: selected, key };
+  }
+  function chooseColor(value: string) {
+    setColor(value);
+    restyle({ color: value });
+  }
+  function chooseThickness(value: number) {
+    setThickness(value);
+    restyle({ strokeWidth: value * pixel });
+  }
+  function placeText() {
+    if (edits && draftText) {
+      commit({ ...edits, marks: [...edits.marks, draftText] });
+      setSelected(edits.marks.length);
+      setTool("select");
+    }
+    setTextAnchor(null);
     setText("");
   }
   function point(event: GestureResponderEvent): ImagePoint {
-    const crop = edits!.crop;
+    const area = view!;
     return {
       x: Math.max(
-        crop.x,
+        area.x,
         Math.min(
-          crop.x + crop.width,
-          crop.x + (event.nativeEvent.locationX / canvasSize.width) * crop.width,
+          area.x + area.width,
+          area.x + (event.nativeEvent.locationX / canvasSize.width) * area.width,
         ),
       ),
       y: Math.max(
-        crop.y,
+        area.y,
         Math.min(
-          crop.y + crop.height,
-          crop.y + (event.nativeEvent.locationY / canvasSize.height) * crop.height,
+          area.y + area.height,
+          area.y + (event.nativeEvent.locationY / canvasSize.height) * area.height,
         ),
       ),
     };
@@ -349,7 +424,7 @@ export function ImageAnnotationEditor({
     }
   }
   function slider(event: GestureResponderEvent) {
-    setThickness(
+    chooseThickness(
       Math.max(1, Math.min(24, Math.round(1 + (event.nativeEvent.locationX / sliderWidth) * 23))),
     );
   }
@@ -431,6 +506,7 @@ export function ImageAnnotationEditor({
                 accessibilityLabel={label}
                 accessibilityState={{ selected: tool === value }}
                 onPress={() => {
+                  placeText();
                   setTool(value);
                   setSelected(-1);
                 }}
@@ -459,33 +535,27 @@ export function ImageAnnotationEditor({
               })
             }
           >
-            {size && edits && displayed ? (
+            {size && edits && displayed && view ? (
               <View
                 style={canvasSize}
                 onStartShouldSetResponder={() => !saving}
                 onResponderGrant={(event) => {
                   const start = point(event);
                   if (tool === "text") {
-                    if (text.trim()) {
-                      commit({
-                        ...edits,
-                        marks: [...edits.marks, { tool, color, point: start, text: text.trim() }],
-                      });
-                      setText("");
-                      setTool("select");
-                      setSelected(edits.marks.length);
-                    }
+                    if (draftText) placeText();
+                    else setTextAnchor(start);
                     return;
                   }
-                  const target =
-                    tool === "select"
-                      ? imageMarkAtPoint(
-                          edits.marks,
-                          start,
-                          size.width,
-                          size.height,
-                          (8 * edits.crop.width) / canvasSize.width,
-                        )
+                  const handle =
+                    tool === "crop"
+                      ? imageHandleAtPoint(edits.crop, start, 2 * handleSize * pixel)
+                      : selectedMark && "region" in selectedMark
+                        ? imageHandleAtPoint(selectedMark.region, start, 2 * handleSize * pixel)
+                        : undefined;
+                  const target = handle
+                    ? selected
+                    : tool === "select"
+                      ? imageMarkAtPoint(edits.marks, start, size.width, size.height, 8 * pixel)
                       : -1;
                   setSelected(target);
                   gesture.current = {
@@ -494,10 +564,11 @@ export function ImageAnnotationEditor({
                     start,
                     points: [start],
                     color,
-                    strokeWidth: (thickness * edits.crop.width) / canvasSize.width,
+                    strokeWidth: thickness * pixel,
                     selected: target,
                     width: size.width,
                     height: size.height,
+                    handle,
                   };
                   if (tool === "erase") setPending(applyImageGesture(gesture.current, start, grid));
                 }}
@@ -521,28 +592,79 @@ export function ImageAnnotationEditor({
                   viewBox={`${edits.crop.x} ${edits.crop.y} ${edits.crop.width} ${edits.crop.height}`}
                 >
                   <SvgImage href={source} width={size.width} height={size.height} />
-                  <SvgXml
-                    xml={`<svg>${displayed.marks.map((mark) => imageMarkSvg(mark, size.width, size.height)).join("")}</svg>`}
-                    width={size.width}
-                    height={size.height}
-                  />
+                  <SvgXml xml={marksXml} width={size.width} height={size.height} />
+                  {draftText && (
+                    <SvgXml
+                      xml={`<svg>${imageMarkSvg(draftText, size.width, size.height)}</svg>`}
+                      width={size.width}
+                      height={size.height}
+                    />
+                  )}
                 </Svg>
-                {(bounds || (gesture.current?.tool === "crop" && pending)) && (
+                {(bounds || tool === "crop") && (
+                  // Overhangs the canvas by half a handle so edge handles are not clipped.
                   <Svg
                     pointerEvents="none"
-                    style={{ position: "absolute", inset: 0 }}
-                    width="100%"
-                    height="100%"
-                    viewBox={`${edits.crop.x} ${edits.crop.y} ${edits.crop.width} ${edits.crop.height}`}
+                    style={{ position: "absolute", left: -handlePadding, top: -handlePadding }}
+                    width={canvasSize.width + 2 * handlePadding}
+                    height={canvasSize.height + 2 * handlePadding}
+                    viewBox={`${view.x - handlePadding * pixel} ${view.y - handlePadding * pixel} ${view.width + 2 * handlePadding * pixel} ${view.height + 2 * handlePadding * pixel}`}
                   >
-                    <Rect
-                      {...(gesture.current?.tool === "crop" && pending ? pending.crop : bounds!)}
-                      fill="none"
-                      stroke="#ffffff"
-                      strokeWidth={(2 * edits.crop.width) / canvasSize.width}
-                      strokeDasharray={`${(6 * edits.crop.width) / canvasSize.width}`}
-                    />
+                    {tool === "crop" ? (
+                      // Covers the exported canvas, which keeps the saved crop as its viewBox.
+                      <>
+                        <SvgImage href={source} width={size.width} height={size.height} />
+                        <SvgXml xml={marksXml} width={size.width} height={size.height} />
+                        <Path
+                          d={`M0 0H${size.width}V${size.height}H0Z M${displayed.crop.x} ${displayed.crop.y}h${displayed.crop.width}v${displayed.crop.height}h${-displayed.crop.width}Z`}
+                          fillRule="evenodd"
+                          fill="#000000"
+                          fillOpacity={0.55}
+                        />
+                        <Rect
+                          {...displayed.crop}
+                          fill="none"
+                          stroke="#ffffff"
+                          strokeWidth={2 * pixel}
+                        />
+                        <ResizeHandles region={displayed.crop} size={handleSize * pixel} />
+                      </>
+                    ) : (
+                      <>
+                        <Rect
+                          {...bounds!}
+                          fill="none"
+                          stroke="#ffffff"
+                          strokeWidth={2 * pixel}
+                          strokeDasharray={`${6 * pixel}`}
+                        />
+                        {"region" in displayed.marks[selected]! && (
+                          <ResizeHandles region={bounds!} size={handleSize * pixel} />
+                        )}
+                      </>
+                    )}
                   </Svg>
+                )}
+                {textAnchor && (
+                  <TextInput
+                    autoFocus
+                    accessibilityLabel="Annotation text"
+                    value={text}
+                    onChangeText={setText}
+                    onSubmitEditing={placeText}
+                    editable={!saving}
+                    returnKeyType="done"
+                    style={{
+                      position: "absolute",
+                      left: (textAnchor.x - view.x) / pixel,
+                      top: (textAnchor.y - view.y) / pixel,
+                      minWidth: 24,
+                      padding: 0,
+                      color,
+                      fontSize: imageTextSize(size.width, size.height) / pixel,
+                      fontWeight: "600",
+                    }}
+                  />
                 )}
               </View>
             ) : (
@@ -577,20 +699,13 @@ export function ImageAnnotationEditor({
             </View>
           )}
           <View className="items-center gap-3 px-4 pb-4 pt-2">
-            {tool === "text" && (
-              <TextInput
-                accessibilityLabel="Annotation text"
-                placeholder="Write text, then tap to place it"
-                placeholderTextColor="#a0a4a4"
-                value={text}
-                onChangeText={setText}
-                style={{ color: "#eeeeee", backgroundColor: "#303333" }}
-                className="w-full rounded-xl p-3"
-                editable={!saving}
-                returnKeyType="done"
-              />
-            )}
-            {!["select", "crop", "erase", "mosaic"].includes(tool) && (
+            {/* Hints and controls keep their space so the canvas does not shift between tools. */}
+            <View
+              style={{ maxWidth: "100%", opacity: showColors ? 1 : 0 }}
+              pointerEvents={showColors ? "auto" : "none"}
+              accessibilityElementsHidden={!showColors}
+              importantForAccessibility={showColors ? "auto" : "no-hide-descendants"}
+            >
               <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
@@ -605,21 +720,21 @@ export function ImageAnnotationEditor({
                     key={entry.value}
                     accessibilityRole="button"
                     accessibilityLabel={entry.name}
-                    accessibilityState={{ selected: color === entry.value }}
-                    onPress={() => setColor(entry.value)}
+                    accessibilityState={{ selected: shownColor === entry.value }}
+                    onPress={() => chooseColor(entry.value)}
                     disabled={saving}
                     hitSlop={5}
                     className="size-7 rounded-full border-2"
                     style={{
                       backgroundColor: entry.value,
-                      borderColor: color === entry.value ? "#eeeeee" : "#555858",
+                      borderColor: shownColor === entry.value ? "#eeeeee" : "#555858",
                     }}
                   />
                 ))}
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel="Add custom color"
-                  onPress={() => setCustomColor(color)}
+                  onPress={() => setCustomColor(shownColor)}
                   disabled={saving}
                   className="size-9 items-center justify-center rounded-full"
                   style={{ backgroundColor: "#303333" }}
@@ -627,7 +742,7 @@ export function ImageAnnotationEditor({
                   <IconPlus size={22} color="#c3c7c7" />
                 </Pressable>
               </ScrollView>
-            )}
+            </View>
             {customColor !== null && (
               <View className="flex-row items-center gap-3">
                 <TextInput
@@ -646,7 +761,7 @@ export function ImageAnnotationEditor({
                   disabled={!/^#[0-9a-f]{6}$/i.test(customColor)}
                   onPress={() => {
                     const value = customColor.toLowerCase();
-                    setColor(value);
+                    chooseColor(value);
                     if (
                       ![
                         ...imageAnnotationColors.map((entry) => entry.value),
@@ -674,68 +789,74 @@ export function ImageAnnotationEditor({
                 </Pressable>
               </View>
             )}
-            {["draw", "box", "circle", "erase"].includes(tool) && (
-              <View className="w-full flex-row items-center gap-4 px-4">
+            <View
+              className="w-full flex-row items-center gap-4 px-4"
+              style={{ opacity: showThickness ? 1 : 0 }}
+              pointerEvents={showThickness ? "auto" : "none"}
+              accessibilityElementsHidden={!showThickness}
+              importantForAccessibility={showThickness ? "auto" : "no-hide-descendants"}
+            >
+              <View
+                pointerEvents="none"
+                style={{ width: 4, height: 4, borderRadius: 2, backgroundColor: "#c3c7c7" }}
+              />
+              <View
+                accessibilityRole="adjustable"
+                accessibilityLabel="Stroke thickness"
+                accessibilityValue={{ min: 1, max: 24, now: shownThickness }}
+                accessibilityActions={[{ name: "increment" }, { name: "decrement" }]}
+                onAccessibilityAction={(event) =>
+                  chooseThickness(
+                    Math.max(
+                      1,
+                      Math.min(
+                        24,
+                        shownThickness + (event.nativeEvent.actionName === "increment" ? 1 : -1),
+                      ),
+                    ),
+                  )
+                }
+                style={{ flex: 1, height: 44, justifyContent: "center" }}
+                onLayout={(event) => setSliderWidth(event.nativeEvent.layout.width)}
+                onStartShouldSetResponder={() => true}
+                onMoveShouldSetResponder={() => true}
+                onResponderGrant={slider}
+                onResponderMove={slider}
+              >
                 <View
                   pointerEvents="none"
-                  style={{ width: 4, height: 4, borderRadius: 2, backgroundColor: "#c3c7c7" }}
+                  style={{ height: 4, backgroundColor: "#555858", borderRadius: 2 }}
                 />
                 <View
-                  accessibilityRole="adjustable"
-                  accessibilityLabel="Stroke thickness"
-                  accessibilityValue={{ min: 1, max: 24, now: thickness }}
-                  accessibilityActions={[{ name: "increment" }, { name: "decrement" }]}
-                  onAccessibilityAction={(event) =>
-                    setThickness(
-                      Math.max(
-                        1,
-                        Math.min(
-                          24,
-                          thickness + (event.nativeEvent.actionName === "increment" ? 1 : -1),
-                        ),
-                      ),
-                    )
-                  }
-                  style={{ flex: 1, height: 44, justifyContent: "center" }}
-                  onLayout={(event) => setSliderWidth(event.nativeEvent.layout.width)}
-                  onStartShouldSetResponder={() => true}
-                  onMoveShouldSetResponder={() => true}
-                  onResponderGrant={slider}
-                  onResponderMove={slider}
-                >
-                  <View
-                    pointerEvents="none"
-                    style={{ height: 4, backgroundColor: "#555858", borderRadius: 2 }}
-                  />
-                  <View
-                    pointerEvents="none"
-                    style={{
-                      position: "absolute",
-                      left: `${((thickness - 1) / 23) * 100}%`,
-                      marginLeft: -10,
-                      width: 20,
-                      height: 20,
-                      borderRadius: 10,
-                      backgroundColor: "#eeeeee",
-                    }}
-                  />
-                </View>
-                <View
                   pointerEvents="none"
-                  style={{ width: 18, height: 18, borderRadius: 9, backgroundColor: "#c3c7c7" }}
+                  style={{
+                    position: "absolute",
+                    left: `${((shownThickness - 1) / 23) * 100}%`,
+                    marginLeft: -10,
+                    width: 20,
+                    height: 20,
+                    borderRadius: 10,
+                    backgroundColor: "#eeeeee",
+                  }}
                 />
               </View>
-            )}
-            <Text style={{ color: "#a0a4a4" }} className="text-xs">
+              <View
+                pointerEvents="none"
+                style={{ width: 18, height: 18, borderRadius: 9, backgroundColor: "#c3c7c7" }}
+              />
+            </View>
+            <Text style={{ color: "#a0a4a4", minHeight: 16 }} className="text-xs">
               {tool === "select"
                 ? "Drag text or shapes to move them"
                 : tool === "crop"
-                  ? "Drag over the area to keep"
-                  : tool === "erase"
-                    ? "Drag over annotations to erase them"
-                    : tool === "mosaic"
-                      ? "Drag over the area to pixelate"
-                      : ""}
+                  ? "Drag the handles or the crop area to adjust it"
+                  : tool === "text"
+                    ? "Tap the image to add text"
+                    : tool === "erase"
+                      ? "Drag over annotations to erase them"
+                      : tool === "mosaic"
+                        ? "Drag over the area to pixelate"
+                        : ""}
             </Text>
             {error && (
               <Text
