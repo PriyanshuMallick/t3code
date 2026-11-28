@@ -16,7 +16,7 @@ import { Atom } from "effect/unstable/reactivity";
 import { writeFileAtomically } from "../lib/atomic-file";
 import { DraftComposerAttachmentSchema } from "../lib/composer-image-schema";
 import { composerAttachmentFileReferenceKey } from "../lib/composerAttachmentFiles";
-import type { DraftComposerAttachment } from "../lib/composerImages";
+import type { DraftComposerAttachment, DraftComposerImageAttachment } from "../lib/composerImages";
 import { SerializedAsyncQueue } from "../lib/serialized-async-queue";
 import { appAtomRegistry } from "./atom-registry";
 import { flushThreadOutbox, threadOutboxManager } from "./thread-outbox";
@@ -613,6 +613,19 @@ export function replaceComposerDraftAttachments(
   const retainedIds = new Set(attachments.map((attachment) => attachment.id));
   scheduleUnusedComposerAttachmentCleanup(
     previousAttachments.filter((attachment) => !retainedIds.has(attachment.id)),
+  );
+}
+
+export function replaceComposerDraftImage(
+  draftKey: string,
+  imageId: string,
+  image: DraftComposerImageAttachment,
+): void {
+  const attachments = getComposerDraftSnapshot(draftKey).attachments;
+  if (!attachments.some((attachment) => attachment.id === imageId)) return;
+  replaceComposerDraftAttachments(
+    draftKey,
+    attachments.map((attachment) => (attachment.id === imageId ? image : attachment)),
   );
 }
 

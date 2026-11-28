@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./image-annotation": {
+      "types": "./src/imageAnnotation.ts",
+      "default": "./src/imageAnnotation.ts"
+    },
     "./connection": {
       "types": "./src/connection/index.ts",
       "default": "./src/connection/index.ts"

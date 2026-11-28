@@ -72,6 +72,29 @@ describe("partitionStashAttachments", () => {
     expect(droppedNames).toEqual(["huge.png"]);
   });
 
+  it("counts the original image and editable history in the stash budget", () => {
+    const attachment = {
+      id: "edited",
+      name: "edited.png",
+      mimeType: "image/png",
+      sizeBytes: 1,
+      dataUrl: "x",
+      annotationDocument: {
+        sourceDataUrl: "x".repeat(MAX_STASH_ENTRY_ATTACHMENT_CHARS),
+        width: 100,
+        height: 100,
+        marks: [],
+        history: [],
+        index: 0,
+        customColors: [],
+      },
+    };
+    expect(partitionStashAttachments([attachment])).toEqual({
+      kept: [],
+      droppedNames: ["edited.png"],
+    });
+  });
+
   it("admits a single attachment that exactly fits the budget", () => {
     const exact = {
       id: "a",

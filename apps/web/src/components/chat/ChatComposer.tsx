@@ -24,6 +24,8 @@ import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
 import { createModelSelection, normalizeModelSlug } from "@t3tools/shared/model";
 import {
   memo,
+  lazy,
+  Suspense,
   type ReactNode,
   useCallback,
   useEffect,
@@ -72,6 +74,10 @@ import {
   type PromptStashEntry,
 } from "../../promptStashStore";
 import { ComposerStashBadge } from "./ComposerStashBadge";
+
+const ImageAnnotationEditor = lazy(() =>
+  import("./ImageAnnotationEditor").then((module) => ({ default: module.ImageAnnotationEditor })),
+);
 import { ComposerStashMenu } from "./ComposerStashMenu";
 import {
   ComposerTasksBadge,
@@ -810,6 +816,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   composerDraftTargetKeyRef.current = composerTargetKey(composerDraftTarget);
   const prompt = composerDraft.prompt;
   const composerImages = composerDraft.images;
+  const [editingImageId, setEditingImageId] = useState<string | null>(null);
+  const editingImage = composerImages.find((image) => image.id === editingImageId);
+  const [editorOrigin, setEditorOrigin] = useState<DOMRect | null>(null);
+  const openImageEditor = (imageId: string, origin: DOMRect) => {
+    setEditorOrigin(origin);
+    setEditingImageId(imageId);
+  };
+  const editingDraftKey = composerTargetKey(composerDraftTarget);
+  useEffect(() => {
+    setEditingImageId(null);
+  }, [editingDraftKey]);
   const composerFiles = composerDraft.files;
   const composerVideos = composerFiles.filter((file) =>
     isPreviewableComposerVideo(file, environmentId),
@@ -856,6 +873,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const addComposerDraftImage = useComposerDraftStore((store) => store.addImage);
   const addComposerDraftImages = useComposerDraftStore((store) => store.addImages);
   const removeComposerDraftImage = useComposerDraftStore((store) => store.removeImage);
+  const replaceComposerDraftImage = useComposerDraftStore((store) => store.replaceImage);
   const addComposerDraftFiles = useComposerDraftStore((store) => store.addFiles);
   const removeComposerDraftFile = useComposerDraftStore((store) => store.removeFile);
   const setComposerDraftFileUpload = useComposerDraftStore((store) => store.setFileUpload);
@@ -1807,6 +1825,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 mimeType: image.mimeType,
                 sizeBytes: image.sizeBytes,
                 dataUrl,
+                ...(image.annotationDocument
+                  ? { annotationDocument: image.annotationDocument }
+                  : {}),
               });
             } catch {
               const existingPersisted = existingPersistedById.get(image.id);
@@ -2776,6 +2797,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           mimeType: result.image.mimeType,
           sizeBytes: result.image.sizeBytes,
           dataUrl: result.image.dataUrl,
+          ...(image.annotationDocument ? { annotationDocument: image.annotationDocument } : {}),
         });
       }
       const { kept, droppedNames } = partitionStashAttachments(candidateAttachments);
@@ -2930,6 +2952,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   useEffect(() => {
     const handler = (event: globalThis.KeyboardEvent) => {
+      if (editingImageId !== null) return;
       const command = resolveShortcutCommand(event, keybindings, {
         context: {
           terminalFocus: getTerminalFocusOwner() !== null,
@@ -2965,6 +2988,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     projectSelectionRequired,
     stashCurrentPrompt,
     terminalOpen,
+    editingImageId,
   ]);
 
   // ------------------------------------------------------------------
@@ -3702,10 +3726,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       releaseAttachmentUpload(annotationId);
                       removeComposerDraftPreviewAnnotation(composerDraftTarget, annotationId);
                     }}
-                    onExpandImage={(imageId) => {
-                      const preview = buildExpandedImagePreview(composerImages, imageId);
-                      if (preview) onExpandImage(preview);
-                    }}
+                    onExpandImage={openImageEditor}
                     className="mb-3"
                   />
                 )}
@@ -3766,14 +3787,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                                 type="button"
                                 className="h-full w-full cursor-zoom-in"
                                 aria-label={`Preview ${image.name}`}
-                                onClick={() => {
-                                  const preview = buildExpandedImagePreview(
-                                    composerImages,
+                                onClick={(event) =>
+                                  openImageEditor(
                                     image.id,
-                                  );
-                                  if (!preview) return;
-                                  onExpandImage(preview);
-                                }}
+                                    event.currentTarget.getBoundingClientRect(),
+                                  )
+                                }
                               >
                                 <img
                                   src={image.previewUrl}
@@ -4260,6 +4279,48 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           </div>
         </div>
       </div>
+      {editingImage && (
+        <Suspense fallback={null}>
+          <ImageAnnotationEditor
+            key={editingImage.id}
+            image={editingImage}
+            imageIndex={composerImages.findIndex((image) => image.id === editingImage.id)}
+            imageCount={composerImages.length}
+            origin={editorOrigin}
+            onNavigate={(direction) => {
+              setEditorOrigin(null);
+              const index = composerImages.findIndex((image) => image.id === editingImage.id);
+              setEditingImageId(
+                composerImages[(index + direction + composerImages.length) % composerImages.length]
+                  ?.id ?? null,
+              );
+            }}
+            onClose={() => setEditingImageId(null)}
+            onSave={(file, annotationDocument, direction) => {
+              releaseAttachmentUpload(editingImage.id);
+              replaceComposerDraftImage(composerDraftTarget, editingImage.id, {
+                type: "image",
+                id: randomUUID(),
+                name: file.name,
+                mimeType: file.type,
+                sizeBytes: file.size,
+                file,
+                previewUrl: URL.createObjectURL(file),
+                annotationDocument,
+              });
+              const index = composerImages.findIndex((image) => image.id === editingImage.id);
+              setEditorOrigin(null);
+              setEditingImageId(
+                direction === undefined
+                  ? null
+                  : (composerImages[
+                      (index + direction + composerImages.length) % composerImages.length
+                    ]?.id ?? null),
+              );
+            }}
+          />
+        </Suspense>
+      )}
     </form>
   );
 });

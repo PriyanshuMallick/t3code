@@ -70,6 +70,7 @@ import {
   type ComposerImageAttachment,
   composerFileNeedsReattach,
   useComposerDraftStore,
+  hydrateImagesFromPersisted,
   DraftId,
 } from "./composerDraftStore";
 import { removeLocalStorageItem, setLocalStorageItem } from "./hooks/useLocalStorage";
@@ -201,6 +202,52 @@ describe("composerDraftStore addImages", () => {
 
   afterEach(() => {
     URL.revokeObjectURL = originalRevokeObjectUrl;
+  });
+
+  it("replaces an edited image in place without retaining its old persisted bytes", () => {
+    const store = useComposerDraftStore.getState();
+    const original = makeImage({ id: "original", previewUrl: "blob:original" });
+    const other = makeImage({ id: "other", previewUrl: "blob:other", name: "other.png" });
+    const edited = makeImage({ id: "edited", previewUrl: "blob:edited", name: "edited.png" });
+    store.addImages(threadRef, [original, other]);
+    store.addPreviewAnnotation(threadRef, {
+      id: original.id,
+      pageUrl: "https://example.com",
+      pageTitle: null,
+      comment: "Review this area",
+      elements: [],
+      regions: [],
+      strokes: [],
+      styleChanges: [],
+      screenshot: null,
+      createdAt: "2026-11-06T00:00:00Z",
+    });
+    store.syncPersistedAttachments(threadRef, [
+      {
+        id: original.id,
+        name: original.name,
+        mimeType: original.mimeType,
+        sizeBytes: original.sizeBytes,
+        dataUrl: "data:image/png;base64,AQ==",
+      },
+    ]);
+    store.replaceImage(threadRef, original.id, edited);
+    const draft = draftFor(threadId, TEST_ENVIRONMENT_ID);
+    expect(draft?.images).toEqual([edited, other]);
+    expect(draft?.persistedAttachments).toEqual([]);
+    expect(draft?.previewAnnotations[0]).toMatchObject({
+      id: edited.id,
+      comment: "Review this area",
+    });
+    expect(revokeSpy).toHaveBeenCalledWith("blob:original");
+  });
+
+  it("does not resurrect an image removed while its edit was being saved", () => {
+    const store = useComposerDraftStore.getState();
+    const edited = makeImage({ id: "edited", previewUrl: "blob:edited" });
+    store.replaceImage(threadRef, "removed", edited);
+    expect(draftFor(threadId, TEST_ENVIRONMENT_ID)?.images ?? []).toEqual([]);
+    expect(revokeSpy).toHaveBeenCalledWith("blob:edited");
   });
 
   it("deduplicates identical images in one batch by file signature", () => {
@@ -814,6 +861,59 @@ describe("composerDraftStore syncPersistedAttachments", () => {
 
   afterEach(() => {
     removeLocalStorageItem(COMPOSER_DRAFT_STORAGE_KEY);
+  });
+
+  it("keeps editable image history through persistence and hydration", async () => {
+    vi.useFakeTimers();
+    try {
+      const annotationDocument = {
+        sourceDataUrl: "data:image/png;base64,AQ==",
+        width: 100,
+        height: 100,
+        marks: [
+          { tool: "text" as const, color: "#abcdef", point: { x: 10, y: 20 }, text: "Label" },
+        ],
+        history: [
+          { crop: { x: 0, y: 0, width: 100, height: 100 }, marks: [] },
+          { crop: { x: 0, y: 0, width: 100, height: 100 }, marks: [0] },
+        ],
+        index: 1,
+        customColors: ["#abcdef"],
+      };
+      const attachment = {
+        id: "edited-history",
+        name: "edited.png",
+        mimeType: "image/png",
+        sizeBytes: 1,
+        dataUrl: "data:image/png;base64,Ag==",
+        annotationDocument,
+      };
+      const storage = useComposerDraftStore.persist.getOptions().storage;
+      storage?.setItem(COMPOSER_DRAFT_STORAGE_KEY, {
+        version: 9,
+        state: {
+          draftsByThreadKey: {
+            [threadKeyFor(threadId, TEST_ENVIRONMENT_ID)]: {
+              prompt: "",
+              attachments: [attachment],
+            },
+          },
+          draftThreadsByThreadKey: {},
+          logicalProjectDraftThreadKeyByLogicalProjectKey: {},
+          stickyModelSelectionByProvider: {},
+          stickyActiveProvider: null,
+        },
+      } as never);
+      await vi.advanceTimersByTimeAsync(300);
+      await useComposerDraftStore.persist.rehydrate();
+      const restored = draftFor(threadId, TEST_ENVIRONMENT_ID);
+      expect(restored?.images[0]?.annotationDocument).toEqual(annotationDocument);
+      expect(hydrateImagesFromPersisted([attachment])[0]?.annotationDocument).toEqual(
+        annotationDocument,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("treats malformed persisted draft storage as empty", async () => {
