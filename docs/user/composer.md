@@ -11,7 +11,11 @@ upload directly to the environment, where your agent can read, copy, or edit the
 
 Before sending, select an image attachment to open the editor. Crop, draw, add text, boxes, or
 ellipses, erase marks, or cover an area with mosaic. The Crop tool shows the whole image with the crop area on
-top. Drag its handles to resize it, or drag inside it to move it. To add text, click or tap where it
+top. Drag its handles to resize it, or drag inside it to move it. On a touch screen, pinch with two
+fingers to resize the crop around the point between them. Spreading them zooms in to a smaller area,
+and pinching them together takes in more of the image. Double-tap or double-click any handle to reset
+the crop to the whole image, and Undo brings back the previous crop. While you draw or drag, the
+editor ignores other fingers on the screen. To add text, click or tap where it
 should go, type, and press Enter. Drag text and shapes with the Move tool, and drag a selected shape's
 handles to resize it. Choose a color from the palette or add a custom color with the plus
 button, and adjust stroke thickness with the slider. With the Move tool, these controls show the

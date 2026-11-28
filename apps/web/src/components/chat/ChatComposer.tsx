@@ -818,6 +818,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const composerImages = composerDraft.images;
   const [editingImageId, setEditingImageId] = useState<string | null>(null);
   const editingImage = composerImages.find((image) => image.id === editingImageId);
+  const [editorOrigin, setEditorOrigin] = useState<DOMRect | null>(null);
+  const openImageEditor = (imageId: string, origin: DOMRect) => {
+    setEditorOrigin(origin);
+    setEditingImageId(imageId);
+  };
   const editingDraftKey = composerTargetKey(composerDraftTarget);
   useEffect(() => {
     setEditingImageId(null);
@@ -3721,7 +3726,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       releaseAttachmentUpload(annotationId);
                       removeComposerDraftPreviewAnnotation(composerDraftTarget, annotationId);
                     }}
-                    onExpandImage={setEditingImageId}
+                    onExpandImage={openImageEditor}
                     className="mb-3"
                   />
                 )}
@@ -3782,7 +3787,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                                 type="button"
                                 className="h-full w-full cursor-zoom-in"
                                 aria-label={`Preview ${image.name}`}
-                                onClick={() => setEditingImageId(image.id)}
+                                onClick={(event) =>
+                                  openImageEditor(
+                                    image.id,
+                                    event.currentTarget.getBoundingClientRect(),
+                                  )
+                                }
                               >
                                 <img
                                   src={image.previewUrl}
@@ -4276,7 +4286,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             image={editingImage}
             imageIndex={composerImages.findIndex((image) => image.id === editingImage.id)}
             imageCount={composerImages.length}
+            origin={editorOrigin}
             onNavigate={(direction) => {
+              setEditorOrigin(null);
               const index = composerImages.findIndex((image) => image.id === editingImage.id);
               setEditingImageId(
                 composerImages[(index + direction + composerImages.length) % composerImages.length]
@@ -4297,6 +4309,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 annotationDocument,
               });
               const index = composerImages.findIndex((image) => image.id === editingImage.id);
+              setEditorOrigin(null);
               setEditingImageId(
                 direction === undefined
                   ? null

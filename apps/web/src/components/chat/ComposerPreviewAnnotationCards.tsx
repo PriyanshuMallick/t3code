@@ -16,7 +16,7 @@ interface ComposerPreviewAnnotationCardsProps {
   annotations: ReadonlyArray<PreviewAnnotationPayload>;
   images: ReadonlyArray<ComposerImageAttachment>;
   onRemove: (annotationId: string) => void;
-  onExpandImage: (imageId: string) => void;
+  onExpandImage: (imageId: string, origin: DOMRect) => void;
   uploadsByImageId?: Readonly<Record<string, AttachmentUploadState>>;
   onRetryUpload?: (image: ComposerImageAttachment) => void;
   className?: string;
@@ -70,7 +70,9 @@ export function ComposerPreviewAnnotationCards({
                 type="button"
                 aria-label={`Preview ${image.name}`}
                 className="size-14 shrink-0 cursor-zoom-in overflow-hidden border-r border-border/70 bg-muted"
-                onClick={() => onExpandImage(image.id)}
+                onClick={(event) =>
+                  onExpandImage(image.id, event.currentTarget.getBoundingClientRect())
+                }
               >
                 <img
                   src={image.previewUrl}

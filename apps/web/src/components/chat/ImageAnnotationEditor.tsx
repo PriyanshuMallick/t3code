@@ -1,4 +1,12 @@
-import { useEffect, useId, useRef, useState, type PointerEvent } from "react";
+import {
+  memo,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type PointerEvent,
+} from "react";
 import {
   CircleIcon,
   CropIcon,
@@ -26,9 +34,12 @@ import {
   imageHandleAtPoint,
   imageHandlePoint,
   imageHandles,
+  imageTextFont,
   imageTextSize,
   applyImageGesture,
   styleImageMark,
+  uncropImage,
+  ImageGestureTouches,
   packImageHistory,
   unpackImageHistory,
   mosaicGridSize,
@@ -37,8 +48,11 @@ import {
   type ImageAnnotationDocument,
   type ImageEdits,
   type ImageGesture,
+  type ImageHandle,
+  type ImageMark,
   type ImagePoint,
   type ImageRegion,
+  type ImageTextWidth,
   type MosaicGrid,
 } from "@t3tools/client-runtime/image-annotation";
 import { PROVIDER_SEND_TURN_MAX_IMAGE_BYTES } from "@t3tools/contracts";
@@ -71,6 +85,24 @@ const tools = [
 ] as const;
 type LeaveAction = "close" | -1 | 1;
 const handleSize = 10;
+// How far, in screen pixels, a touch can stray and still count as a tap.
+const tapSlop = 6;
+const doubleTapTime = 400;
+
+let textCanvas: CanvasRenderingContext2D | null = null;
+const textWidths = new Map<string, number>();
+/** Measures text as the canvas svg draws it, cached because gestures hit-test on every frame. */
+const textWidth: ImageTextWidth = (text, fontSize) => {
+  const key = `${fontSize} ${text}`;
+  let width = textWidths.get(key);
+  if (width === undefined) {
+    textCanvas ??= document.createElement("canvas").getContext("2d")!;
+    textCanvas.font = `${imageTextFont.weight} ${fontSize}px ${imageTextFont.family}`;
+    width = textCanvas.measureText(text).width;
+    textWidths.set(key, width);
+  }
+  return width;
+};
 
 function IconTooltip({
   label,
@@ -108,6 +140,26 @@ function ResizeHandles({ region, size }: { region: ImageRegion; size: number }) 
   });
 }
 
+/** One mark per group, so a gesture frame rebuilds the markup of only the mark it changes. */
+const MarkGroup = memo(function MarkGroup({
+  mark,
+  index,
+  width,
+  height,
+}: {
+  mark: ImageMark;
+  index: number;
+  width: number;
+  height: number;
+}) {
+  return (
+    <g
+      data-mark-index={index}
+      dangerouslySetInnerHTML={{ __html: imageMarkSvg(mark, width, height) }}
+    />
+  );
+});
+
 export function ImageAnnotationEditor({
   image,
   imageIndex,
@@ -115,6 +167,7 @@ export function ImageAnnotationEditor({
   onSave,
   onClose,
   onNavigate,
+  origin,
 }: {
   image: ComposerImageAttachment;
   imageIndex: number;
@@ -122,6 +175,8 @@ export function ImageAnnotationEditor({
   onSave: (file: File, document: ImageAnnotationDocument, direction?: -1 | 1) => void;
   onClose: () => void;
   onNavigate: (direction: -1 | 1) => void;
+  /** Screen rect of the clicked thumbnail, which the image expands from on open. */
+  origin: DOMRect | null;
 }) {
   const [source, setSource] = useState<{ url: string; width: number; height: number } | null>(null);
   const [grid, setGrid] = useState<MosaicGrid | null>(null);
@@ -143,7 +198,10 @@ export function ImageAnnotationEditor({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [leaveAction, setLeaveAction] = useState<LeaveAction | null>(null);
-  const gesture = useRef<(ImageGesture & { pointerId: number }) | null>(null);
+  const gesture = useRef<ImageGesture | null>(null);
+  const touches = useRef<ImageGestureTouches | null>(null);
+  // The last tap on a crop handle, which a second tap on it soon after turns into a crop reset.
+  const handleTap = useRef<{ handle: ImageHandle; time: number } | null>(null);
   const savedEdits = useRef<ImageEdits | null>(null);
   const lastStyle = useRef<{ edits: ImageEdits; mark: number; key: string } | null>(null);
   const colorInput = useRef<HTMLInputElement | null>(null);
@@ -232,6 +290,38 @@ export function ImageAnnotationEditor({
     return () => observer.disconnect();
   }, [source]);
 
+  useLayoutEffect(() => {
+    const svg = svgRef.current;
+    if (!origin || !svg || !view || window.matchMedia("(prefers-reduced-motion: reduce)").matches)
+      return;
+    // The canvas letterboxes the image, so find the image's box inside the svg, then start it
+    // scaled and clipped to cover the thumbnail like the thumbnail's object-cover crop.
+    const box = svg.getBoundingClientRect();
+    const fit = Math.min(box.width / view.width, box.height / view.height);
+    const width = view.width * fit;
+    const height = view.height * fit;
+    const x = (box.width - width) / 2;
+    const y = (box.height - height) / 2;
+    const scale = Math.max(origin.width / width, origin.height / height);
+    const top = box.height / 2 - origin.height / scale / 2;
+    const left = box.width / 2 - origin.width / scale / 2;
+    svg.animate(
+      [
+        {
+          transformOrigin: "50% 50%",
+          transform: `translate(${origin.x + origin.width / 2 - box.x - box.width / 2}px, ${origin.y + origin.height / 2 - box.y - box.height / 2}px) scale(${scale})`,
+          clipPath: `inset(${top}px ${left}px round ${10 / scale}px)`,
+        },
+        {
+          transformOrigin: "50% 50%",
+          transform: "translate(0, 0) scale(1)",
+          clipPath: `inset(${y}px ${x}px round 0px)`,
+        },
+      ],
+      { duration: 240, easing: "cubic-bezier(0.32, 0.72, 0, 1)" },
+    );
+  }, [source]);
+
   function commit(next: ImageEdits) {
     if (next === edits) return;
     setHistory([...history.slice(0, historyIndex + 1), next]);
@@ -295,14 +385,23 @@ export function ImageAnnotationEditor({
   }
   function finishGesture(event: PointerEvent<SVGSVGElement>) {
     const active = gesture.current;
-    if (!active || active.pointerId !== event.pointerId) return;
-    const next = applyImageGesture(active, point(event, event.currentTarget), grid);
+    if (!active || !touches.current?.up(event.pointerId, point(event, event.currentTarget))) return;
+    let next = touches.current.edits(grid);
+    if (active.tool === "crop") {
+      const handle = touches.current.tap ? active.handle : undefined;
+      const last = handleTap.current;
+      if (handle && last?.handle === handle && event.timeStamp - last.time < doubleTapTime) {
+        next = uncropImage(active.before, active.width, active.height);
+        handleTap.current = null;
+      } else handleTap.current = handle ? { handle, time: event.timeStamp } : null;
+    }
     commit(next);
     if (active.tool === "box" || active.tool === "circle" || active.tool === "mosaic") {
       setSelected(next === active.before ? -1 : next.marks.length - 1);
       setTool("select");
     }
     gesture.current = null;
+    touches.current = null;
     setPending(null);
     event.currentTarget.releasePointerCapture(event.pointerId);
   }
@@ -438,7 +537,7 @@ export function ImageAnnotationEditor({
 
   const bounds =
     source && displayed?.marks[selected]
-      ? imageMarkBounds(displayed.marks[selected]!, source.width, source.height)
+      ? imageMarkBounds(displayed.marks[selected]!, source.width, source.height, textWidth)
       : null;
   return (
     <Dialog
@@ -454,7 +553,7 @@ export function ImageAnnotationEditor({
             onKeyDown={(event) => event.stopPropagation()}
           >
             <DialogTitle className="sr-only">Edit image</DialogTitle>
-            <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-7 sm:py-5">
+            <header className="image-annotation-toolbar flex shrink-0 flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-7 sm:py-5">
               <IconTooltip
                 label="Close"
                 render={
@@ -482,7 +581,7 @@ export function ImageAnnotationEditor({
                 }}
                 disabled={saving}
                 aria-label="Image tools"
-                className="order-3 max-w-full gap-1 overflow-x-auto sm:order-none sm:gap-2"
+                className="order-3 -m-1 max-w-full gap-1 overflow-x-auto p-1 sm:order-none sm:gap-2"
                 size="lg"
               >
                 {tools.map(({ value, label, icon: Icon }) => (
@@ -554,7 +653,13 @@ export function ImageAnnotationEditor({
                   height={view.height}
                   className={`h-full w-full touch-none overflow-visible select-none ${tool === "select" || tool === "crop" ? "cursor-move" : tool === "text" ? "cursor-text" : "cursor-crosshair"}`}
                   onPointerDown={(event) => {
-                    if (saving || event.button !== 0 || gesture.current) return;
+                    if (saving || event.button !== 0) return;
+                    if (gesture.current) {
+                      // A crop takes a second finger to pinch; the gesture ignores any other.
+                      if (touches.current?.down(event.pointerId, point(event, event.currentTarget)))
+                        event.currentTarget.setPointerCapture(event.pointerId);
+                      return;
+                    }
                     event.preventDefault();
                     const start = point(event, event.currentTarget);
                     if (tool === "text") {
@@ -575,6 +680,7 @@ export function ImageAnnotationEditor({
                       start,
                       source.width,
                       source.height,
+                      textWidth,
                       Math.max(6, source.width / 150),
                     );
                     const handle =
@@ -604,25 +710,34 @@ export function ImageAnnotationEditor({
                       width: source.width,
                       height: source.height,
                       handle,
-                      pointerId: event.pointerId,
+                      textWidth,
                     };
+                    touches.current = new ImageGestureTouches(
+                      gesture.current,
+                      event.pointerId,
+                      (event.pointerType === "mouse" ? 0 : tapSlop) * pixel,
+                    );
                     if (tool === "erase")
                       setPending(applyImageGesture(gesture.current, start, grid));
                   }}
                   onPointerMove={(event) => {
                     const active = gesture.current;
-                    if (!active || active.pointerId !== event.pointerId) return;
                     const svg = event.currentTarget;
+                    if (!active || !touches.current?.move(event.pointerId, point(event, svg)))
+                      return;
                     if (active.tool === "draw") {
                       const samples = event.nativeEvent.getCoalescedEvents?.() ?? [];
                       for (const sample of samples.length ? samples : [event])
                         active.points.push(point(sample, svg));
                     }
-                    setPending(applyImageGesture(active, point(event, svg), grid));
+                    setPending(touches.current.edits(grid));
                   }}
                   onPointerUp={finishGesture}
-                  onPointerCancel={() => {
+                  onPointerCancel={(event) => {
+                    // The browser took this pointer; the gesture is abandoned only if it followed it.
+                    if (!touches.current?.has(event.pointerId)) return;
                     gesture.current = null;
+                    touches.current = null;
                     setPending(null);
                   }}
                 >
@@ -633,12 +748,12 @@ export function ImageAnnotationEditor({
                   <g clipPath={`url(#${clipId})`}>
                     <image href={source.url} width={source.width} height={source.height} />
                     {displayed.marks.map((mark, index) => (
-                      <g
+                      <MarkGroup
                         key={index}
-                        data-mark-index={index}
-                        dangerouslySetInnerHTML={{
-                          __html: imageMarkSvg(mark, source.width, source.height),
-                        }}
+                        mark={mark}
+                        index={index}
+                        width={source.width}
+                        height={source.height}
                       />
                     ))}
                   </g>
@@ -700,7 +815,7 @@ export function ImageAnnotationEditor({
                     top: textAnchor.top,
                     width: `${text.length + 1}ch`,
                     color,
-                    fontFamily: "sans-serif",
+                    fontFamily: imageTextFont.family,
                     fontSize: imageTextSize(source.width, source.height) / pixel,
                   }}
                 />
@@ -750,7 +865,7 @@ export function ImageAnnotationEditor({
                     : tool === "erase"
                       ? "Drag over marks to remove them"
                       : tool === "crop"
-                        ? "Drag the handles or the crop area to adjust it"
+                        ? "Drag or pinch to adjust. Double-click a handle to reset"
                         : ""}
               </p>
               <div

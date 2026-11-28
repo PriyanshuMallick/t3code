@@ -1,22 +1,29 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import {
   Alert,
-  Image,
   KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
   ScrollView,
+  Text as NativeText,
   TextInput,
   View,
   type GestureResponderEvent,
 } from "react-native";
-import Svg, { Path, Rect, SvgXml, Image as SvgImage } from "react-native-svg";
+import { Image } from "expo-image";
+import Animated, {
+  useAnimatedStyle,
+  useSharedValue,
+  type SharedValue,
+} from "react-native-reanimated";
+import Svg, { ClipPath, Defs, G, Path, Rect, SvgXml, Image as SvgImage } from "react-native-svg";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { WebView } from "react-native-webview";
 import {
   applyImageGesture,
   imageAnnotationColors,
+  imageDrawPath,
   imageHandleAtPoint,
   imageHandlePoint,
   imageHandles,
@@ -24,17 +31,23 @@ import {
   imageMarkBounds,
   imageMarkStrokeWidth,
   imageMarkSvg,
+  imageTextFont,
   imageTextSize,
   mosaicGridColors,
   mosaicGridSize,
   packImageHistory,
   styleImageMark,
+  uncropImage,
   unpackImageHistory,
+  ImageGestureTouches,
   type AnnotationTool,
   type ImageEdits,
+  type ImageMark,
   type ImageGesture,
+  type ImageHandle,
   type ImagePoint,
   type ImageRegion,
+  type ImageTextWidth,
   type MosaicGrid,
 } from "@t3tools/client-runtime/image-annotation";
 import { PROVIDER_SEND_TURN_MAX_IMAGE_BYTES } from "@t3tools/contracts";
@@ -68,6 +81,11 @@ const tools = [
 ] as const;
 const handleSize = 14;
 const handlePadding = (handleSize * 9) / 16;
+// How far from a handle, in screen points, a touch still grabs it.
+const handleReach = 2 * handleSize;
+// How far, in screen points, a touch can stray and still count as a tap.
+const tapSlop = 6;
+const doubleTapTime = 400;
 
 function ResizeHandles({ region, size }: { region: ImageRegion; size: number }) {
   return imageHandles.map((handle) => {
@@ -87,6 +105,225 @@ function ResizeHandles({ region, size }: { region: ImageRegion; size: number }) 
   });
 }
 
+/** One mark per SvgXml, so a gesture re-parses only the mark it changes. Freehand strokes and
+ * mosaics skip the XML parse, which grows with the stroke or tile count and ran on every touch
+ * sample. */
+const MarkSvg = memo(function MarkSvg({
+  mark,
+  width,
+  height,
+}: {
+  mark: ImageMark;
+  width: number;
+  height: number;
+}) {
+  if (mark.tool === "draw")
+    return (
+      <Path
+        d={imageDrawPath(mark.points)}
+        stroke={mark.color}
+        strokeWidth={imageMarkStrokeWidth(mark, width, height)}
+        fill="none"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    );
+  if (mark.tool === "mosaic")
+    return mark.cells.map((cell, index) => (
+      <Rect
+        key={index}
+        x={cell.x}
+        y={cell.y}
+        width={cell.width}
+        height={cell.height}
+        fill={cell.color}
+      />
+    ));
+  return (
+    <SvgXml xml={`<svg>${imageMarkSvg(mark, width, height)}</svg>`} width={width} height={height} />
+  );
+});
+
+function SelectionBounds({
+  mark,
+  width,
+  height,
+  textWidth,
+  pixel,
+}: {
+  mark: ImageMark;
+  width: number;
+  height: number;
+  textWidth: ImageTextWidth;
+  pixel: number;
+}) {
+  const bounds = imageMarkBounds(mark, width, height, textWidth);
+  return (
+    <>
+      <Rect
+        {...bounds}
+        fill="none"
+        stroke="#ffffff"
+        strokeWidth={2 * pixel}
+        strokeDasharray={`${6 * pixel}`}
+      />
+      {"region" in mark && <ResizeHandles region={bounds} size={handleSize * pixel} />}
+    </>
+  );
+}
+
+/** The mark being drawn, moved or resized, and its selection frame when `selected`. It holds its own
+ * state so a touch sample repaints only this overlay; while the editor re-rendered per sample, React
+ * Native dropped the samples that arrived meanwhile. */
+function LiveMark({
+  ref,
+  width,
+  height,
+  textWidth,
+  pixel,
+  selected,
+}: {
+  ref: Ref<(mark: ImageMark | null) => void>;
+  width: number;
+  height: number;
+  textWidth: ImageTextWidth;
+  pixel: number;
+  selected: boolean;
+}) {
+  const [mark, setMark] = useState<ImageMark | null>(null);
+  useImperativeHandle(ref, () => setMark, []);
+  return (
+    mark && (
+      <>
+        {/* Clipped like the canvas, since the overlay overhangs it. */}
+        <G clipPath="url(#canvas)">
+          <MarkSvg mark={mark} width={width} height={height} />
+        </G>
+        {selected && (
+          <SelectionBounds
+            mark={mark}
+            width={width}
+            height={height}
+            textWidth={textWidth}
+            pixel={pixel}
+          />
+        )}
+      </>
+    )
+  );
+}
+
+const cropMask = "rgba(0, 0, 0, 0.55)";
+
+function screenRegion(region: ImageRegion, pixel: number): ImageRegion {
+  return {
+    x: region.x / pixel,
+    y: region.y / pixel,
+    width: region.width / pixel,
+    height: region.height / pixel,
+  };
+}
+
+function CropHandle({
+  rect,
+  handle,
+}: {
+  rect: SharedValue<ImageRegion>;
+  handle: (typeof imageHandles)[number];
+}) {
+  const at = imageHandlePoint({ x: 0, y: 0, width: 1, height: 1 }, handle);
+  const style = useAnimatedStyle(() => ({
+    transform: [
+      { translateX: rect.value.x + at.x * rect.value.width - handleSize / 2 },
+      { translateY: rect.value.y + at.y * rect.value.height - handleSize / 2 },
+    ],
+  }));
+  return (
+    <Animated.View
+      style={[
+        {
+          position: "absolute",
+          width: handleSize,
+          height: handleSize,
+          backgroundColor: "#ffffff",
+          borderColor: "#181a1a",
+          borderWidth: handleSize / 8,
+        },
+        style,
+      ]}
+    />
+  );
+}
+
+/** The crop mask, frame and handles, in screen points over the canvas. A drag writes the shared
+ * value, so neither React nor the SVG canvas redraws on each touch sample. */
+function LiveCrop({
+  ref,
+  crop,
+  pixel,
+}: {
+  ref: Ref<(crop: ImageRegion) => void>;
+  crop: ImageRegion;
+  pixel: number;
+}) {
+  const rect = useSharedValue(screenRegion(crop, pixel));
+  useImperativeHandle(
+    ref,
+    () => (region) => {
+      rect.value = screenRegion(region, pixel);
+    },
+    [rect, pixel],
+  );
+  useEffect(() => {
+    rect.value = screenRegion(crop, pixel);
+  }, [rect, crop, pixel]);
+  const top = useAnimatedStyle(() => ({ height: rect.value.y }));
+  const bottom = useAnimatedStyle(() => ({ top: rect.value.y + rect.value.height }));
+  const left = useAnimatedStyle(() => ({
+    top: rect.value.y,
+    height: rect.value.height,
+    width: rect.value.x,
+  }));
+  const right = useAnimatedStyle(() => ({
+    top: rect.value.y,
+    height: rect.value.height,
+    left: rect.value.x + rect.value.width,
+  }));
+  // Centered on the crop edge, like the SVG stroke it replaced.
+  const frame = useAnimatedStyle(() => ({
+    left: rect.value.x - 1,
+    top: rect.value.y - 1,
+    width: rect.value.width + 2,
+    height: rect.value.height + 2,
+  }));
+  return (
+    <View pointerEvents="none" style={{ position: "absolute", inset: 0 }}>
+      <Animated.View
+        style={[
+          { position: "absolute", left: 0, right: 0, top: 0, backgroundColor: cropMask },
+          top,
+        ]}
+      />
+      <Animated.View
+        style={[
+          { position: "absolute", left: 0, right: 0, bottom: 0, backgroundColor: cropMask },
+          bottom,
+        ]}
+      />
+      <Animated.View style={[{ position: "absolute", left: 0, backgroundColor: cropMask }, left]} />
+      <Animated.View
+        style={[{ position: "absolute", right: 0, backgroundColor: cropMask }, right]}
+      />
+      <Animated.View
+        style={[{ position: "absolute", borderWidth: 2, borderColor: "#ffffff" }, frame]}
+      />
+      {imageHandles.map((handle) => (
+        <CropHandle key={handle} rect={rect} handle={handle} />
+      ))}
+    </View>
+  );
+}
+
 function MosaicSampler({
   source,
   width,
@@ -101,7 +338,10 @@ function MosaicSampler({
   onError: () => void;
 }) {
   const { columns, rows } = mosaicGridSize(width, height);
-  const html = `<!doctype html><script>
+  // The source is a data URL several megabytes long; build the page once, not on every editor render.
+  const page = useMemo(
+    () => ({
+      html: `<!doctype html><script>
     const image = new Image();
     image.onload = () => {
       try {
@@ -114,7 +354,10 @@ function MosaicSampler({
     };
     image.onerror = () => window.ReactNativeWebView.postMessage('error');
     image.src = ${JSON.stringify(source).replace(/</g, "\\u003c")};
-  </script>`;
+  </script>`,
+    }),
+    [source, columns, rows],
+  );
   return (
     <View
       style={{ position: "absolute", width: 1, height: 1, opacity: 0 }}
@@ -123,7 +366,7 @@ function MosaicSampler({
       importantForAccessibility="no-hide-descendants"
     >
       <WebView
-        source={{ html }}
+        source={page}
         originWhitelist={["about:blank"]}
         scrollEnabled={false}
         onMessage={(event) => {
@@ -177,13 +420,26 @@ export function ImageAnnotationEditor({
   const [text, setText] = useState("");
   const [textAnchor, setTextAnchor] = useState<ImagePoint | null>(null);
   const [pending, setPending] = useState<ImageEdits | null>(null);
+  const [gestureActive, setGestureActive] = useState(false);
   const [selected, setSelected] = useState(-1);
+  // The selected mark while a drag moves it. The canvas hides it and the live overlay draws it, so
+  // the canvas with the photo redraws once per drag instead of once per touch sample.
+  const [live, setLive] = useState(-1);
+  // Text widths at this image's text size, keyed by text.
+  const [textWidths, setTextWidths] = useState<ReadonlyMap<string, number>>(new Map());
   const [grid, setGrid] = useState<MosaicGrid | null>(null);
   const [mosaicFailed, setMosaicFailed] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const svg = useRef<Svg | null>(null);
   const gesture = useRef<ImageGesture | null>(null);
+  const touches = useRef<ImageGestureTouches | null>(null);
+  // The last tap on a crop handle, which a second tap on it soon after turns into a crop reset.
+  const handleTap = useRef<{ handle: ImageHandle; time: number } | null>(null);
+  const liveMark = useRef<(mark: ImageMark | null) => void>(null);
+  const liveCrop = useRef<(crop: ImageRegion) => void>(null);
+  // Canvas origin in page coordinates, taken when a touch starts on the canvas.
+  const origin = useRef({ x: 0, y: 0 });
   const savedEdits = useRef<ImageEdits | null>(null);
   const confirming = useRef(false);
   const lastStyle = useRef<{ edits: ImageEdits; mark: number; key: string } | null>(null);
@@ -193,14 +449,13 @@ export function ImageAnnotationEditor({
       ? { tool: "text" as const, color, text: text.trim(), point: textAnchor }
       : null;
   const displayed = pending ?? edits;
-  const marksXml =
-    size && displayed
-      ? `<svg>${displayed.marks.map((mark) => imageMarkSvg(mark, size.width, size.height)).join("")}</svg>`
-      : "";
-  const bounds =
-    size && displayed?.marks[selected]
-      ? imageMarkBounds(displayed.marks[selected]!, size.width, size.height)
-      : null;
+  const textWidth: ImageTextWidth = (value) => textWidths.get(value) ?? 0;
+  const unmeasured = new Set(
+    [...(edits?.marks ?? []), ...(draftText ? [draftText] : [])].flatMap((mark) =>
+      mark.tool === "text" && !textWidths.has(mark.text) ? [mark.text] : [],
+    ),
+  );
+  const boundsMark = live < 0 ? displayed?.marks[selected] : undefined;
   const view =
     size && tool === "crop" ? { x: 0, y: 0, width: size.width, height: size.height } : edits?.crop;
   const canvasSize = view
@@ -211,6 +466,13 @@ export function ImageAnnotationEditor({
     : layout;
   // Image units per screen point, so handles and text keep their on-screen size.
   const pixel = view ? view.width / canvasSize.width : 1;
+  // Overhangs the canvas by half a handle so edge handles are not clipped.
+  const overlay = view && {
+    style: { position: "absolute", left: -handlePadding, top: -handlePadding } as const,
+    width: canvasSize.width + 2 * handlePadding,
+    height: canvasSize.height + 2 * handlePadding,
+    viewBox: `${view.x - handlePadding * pixel} ${view.y - handlePadding * pixel} ${view.width + 2 * handlePadding * pixel} ${view.height + 2 * handlePadding * pixel}`,
+  };
   const selectedMark = tool === "select" ? edits?.marks[selected] : undefined;
   const styledMark = selectedMark?.tool === "mosaic" ? undefined : selectedMark;
   const strokedMark = styledMark?.tool === "text" ? undefined : styledMark;
@@ -230,7 +492,7 @@ export function ImageAnnotationEditor({
 
   useEffect(() => {
     let cancelled = false;
-    Image.getSize(source)
+    Image.loadAsync(source)
       .then(({ width, height }) => {
         if (cancelled) return;
         const document = image.annotationDocument;
@@ -294,36 +556,71 @@ export function ImageAnnotationEditor({
     setTextAnchor(null);
     setText("");
   }
-  function point(event: GestureResponderEvent): ImagePoint {
+  /** Maps a touch to image units. Uses page coordinates because `locationX` is relative to
+   * whichever view is under the finger on Android, which jumps once the finger leaves the canvas. */
+  function point(touch: { pageX: number; pageY: number }): ImagePoint {
     const area = view!;
+    const x = touch.pageX - origin.current.x;
+    const y = touch.pageY - origin.current.y;
     return {
       x: Math.max(
         area.x,
-        Math.min(
-          area.x + area.width,
-          area.x + (event.nativeEvent.locationX / canvasSize.width) * area.width,
-        ),
+        Math.min(area.x + area.width, area.x + (x / canvasSize.width) * area.width),
       ),
       y: Math.max(
         area.y,
-        Math.min(
-          area.y + area.height,
-          area.y + (event.nativeEvent.locationY / canvasSize.height) * area.height,
-        ),
+        Math.min(area.y + area.height, area.y + (y / canvasSize.height) * area.height),
       ),
     };
   }
-  function finish(event: GestureResponderEvent) {
+  function finish(interrupted = false) {
     const active = gesture.current;
-    if (!active) return;
-    const next = applyImageGesture(active, point(event), grid);
+    if (!active || !touches.current) return;
+    let next = touches.current.edits(grid);
+    if (interrupted) handleTap.current = null;
+    if (active.tool === "crop" && !interrupted) {
+      const handle = touches.current.tap ? active.handle : undefined;
+      const last = handleTap.current;
+      const time = Date.now();
+      if (handle && last?.handle === handle && time - last.time < doubleTapTime) {
+        next = uncropImage(active.before, active.width, active.height);
+        handleTap.current = null;
+      } else handleTap.current = handle ? { handle, time } : null;
+    }
+    liveCrop.current?.(next.crop);
     commit(next);
     if (["box", "circle", "mosaic"].includes(active.tool) && next !== edits) {
       setTool("select");
       setSelected(next.marks.length - 1);
     }
     gesture.current = null;
+    setGestureActive(false);
+    touches.current = null;
+    liveMark.current?.(null);
+    setLive(-1);
     setPending(null);
+  }
+  /** Passes the touches an event changed to the gesture. Returns whether one of them joined, moved,
+   * or ended it, per `apply`. */
+  function track(event: GestureResponderEvent, apply: "down" | "move" | "up") {
+    let followed = false;
+    for (const touch of event.nativeEvent.changedTouches) {
+      const at = point(touch);
+      if (apply === "down") {
+        // A finger off the canvas, on the toolbar say, cannot pinch it.
+        const x = touch.pageX - origin.current.x;
+        const y = touch.pageY - origin.current.y;
+        if (
+          x < -handleReach ||
+          y < -handleReach ||
+          x > canvasSize.width + handleReach ||
+          y > canvasSize.height + handleReach
+        )
+          continue;
+      }
+      followed = touches.current?.[apply](touch.identifier, at) || followed;
+    }
+    return followed;
   }
   function leave(direction?: -1 | 1) {
     if (direction === undefined) onClose();
@@ -448,6 +745,35 @@ export function ImageAnnotationEditor({
               }}
             />
           )}
+          {/* react-native-svg resolves text fonts like RN Text, so laying the text out here measures
+          the glyphs the canvas draws. Wide enough that no text wraps. */}
+          {size && unmeasured.size > 0 && (
+            <View
+              style={{ position: "absolute", width: 100_000, height: 0, overflow: "hidden" }}
+              pointerEvents="none"
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+            >
+              {[...unmeasured].map((value) => (
+                <NativeText
+                  key={value}
+                  allowFontScaling={false}
+                  style={{
+                    position: "absolute",
+                    fontFamily: imageTextFont.family,
+                    fontWeight: imageTextFont.weight,
+                    fontSize: imageTextSize(size.width, size.height),
+                  }}
+                  onLayout={(event) => {
+                    const { width } = event.nativeEvent.layout;
+                    setTextWidths((widths) => new Map(widths).set(value, width));
+                  }}
+                >
+                  {value}
+                </NativeText>
+              ))}
+            </View>
+          )}
           <View className="flex-row items-center justify-between px-4 py-2">
             <Pressable
               accessibilityRole="button"
@@ -494,6 +820,7 @@ export function ImageAnnotationEditor({
             </View>
           </View>
           <ScrollView
+            scrollEnabled={!gestureActive}
             horizontal
             showsHorizontalScrollIndicator={false}
             style={{ flexGrow: 0 }}
@@ -538,9 +865,16 @@ export function ImageAnnotationEditor({
             {size && edits && displayed && view ? (
               <View
                 style={canvasSize}
+                // Lets edge handles be grabbed from just outside the image, up to this view's padding.
+                hitSlop={handleReach}
                 onStartShouldSetResponder={() => !saving}
+                // A second finger on a button or the slider asks for the touch; keep it so the
+                // gesture is not cancelled and the button does not fire.
+                onResponderTerminationRequest={() => !gesture.current}
                 onResponderGrant={(event) => {
-                  const start = point(event);
+                  const { pageX, pageY, locationX, locationY, identifier } = event.nativeEvent;
+                  origin.current = { x: pageX - locationX, y: pageY - locationY };
+                  const start = point(event.nativeEvent);
                   if (tool === "text") {
                     if (draftText) placeText();
                     else setTextAnchor(start);
@@ -548,14 +882,21 @@ export function ImageAnnotationEditor({
                   }
                   const handle =
                     tool === "crop"
-                      ? imageHandleAtPoint(edits.crop, start, 2 * handleSize * pixel)
+                      ? imageHandleAtPoint(edits.crop, start, handleReach * pixel)
                       : selectedMark && "region" in selectedMark
-                        ? imageHandleAtPoint(selectedMark.region, start, 2 * handleSize * pixel)
+                        ? imageHandleAtPoint(selectedMark.region, start, handleReach * pixel)
                         : undefined;
                   const target = handle
                     ? selected
                     : tool === "select"
-                      ? imageMarkAtPoint(edits.marks, start, size.width, size.height, 8 * pixel)
+                      ? imageMarkAtPoint(
+                          edits.marks,
+                          start,
+                          size.width,
+                          size.height,
+                          textWidth,
+                          8 * pixel,
+                        )
                       : -1;
                   setSelected(target);
                   gesture.current = {
@@ -569,21 +910,60 @@ export function ImageAnnotationEditor({
                     width: size.width,
                     height: size.height,
                     handle,
+                    textWidth,
                   };
+                  touches.current = new ImageGestureTouches(
+                    gesture.current,
+                    identifier,
+                    tapSlop * pixel,
+                  );
+                  setGestureActive(true);
                   if (tool === "erase") setPending(applyImageGesture(gesture.current, start, grid));
+                  if (tool === "draw")
+                    liveMark.current?.({
+                      tool,
+                      color,
+                      strokeWidth: thickness * pixel,
+                      points: [start],
+                    });
                 }}
+                onResponderStart={(event) => track(event, "down")}
                 onResponderMove={(event) => {
                   const active = gesture.current;
-                  if (!active) return;
-                  const end = point(event);
-                  if (active.tool === "draw") active.points.push(end);
-                  setPending(applyImageGesture(active, end, grid));
+                  if (!active || !touches.current || !track(event, "move")) return;
+                  const end = touches.current.point;
+                  if (active.tool === "draw") {
+                    active.points.push(end);
+                    liveMark.current?.({
+                      tool: "draw",
+                      color: active.color,
+                      strokeWidth: active.strokeWidth,
+                      points: [...active.points],
+                    });
+                    return;
+                  }
+                  if (active.tool === "crop") {
+                    liveCrop.current?.(touches.current.edits(grid).crop);
+                    return;
+                  }
+                  const next = applyImageGesture(active, end, grid);
+                  if (active.tool === "erase") {
+                    setPending(next);
+                    return;
+                  }
+                  const index =
+                    active.tool === "select" ? active.selected : active.before.marks.length;
+                  if (active.tool === "select" && next !== active.before && live !== index)
+                    setLive(index);
+                  liveMark.current?.(next.marks[index] ?? null);
                 }}
-                onResponderRelease={finish}
-                onResponderTerminate={() => {
-                  gesture.current = null;
-                  setPending(null);
+                onResponderEnd={(event) => {
+                  if (track(event, "up")) finish();
                 }}
+                // Fires once no finger is left on the canvas, after the gesture has usually finished.
+                onResponderRelease={() => finish()}
+                // Preserve the latest edits if a native view or the system takes the touch.
+                onResponderTerminate={() => finish(true)}
               >
                 <Svg
                   ref={svg}
@@ -592,56 +972,49 @@ export function ImageAnnotationEditor({
                   viewBox={`${edits.crop.x} ${edits.crop.y} ${edits.crop.width} ${edits.crop.height}`}
                 >
                   <SvgImage href={source} width={size.width} height={size.height} />
-                  <SvgXml xml={marksXml} width={size.width} height={size.height} />
+                  {displayed.marks.map((mark, index) =>
+                    index === live ? null : (
+                      <MarkSvg key={index} mark={mark} width={size.width} height={size.height} />
+                    ),
+                  )}
                   {draftText && (
-                    <SvgXml
-                      xml={`<svg>${imageMarkSvg(draftText, size.width, size.height)}</svg>`}
-                      width={size.width}
-                      height={size.height}
-                    />
+                    <MarkSvg mark={draftText} width={size.width} height={size.height} />
                   )}
                 </Svg>
-                {(bounds || tool === "crop") && (
-                  // Overhangs the canvas by half a handle so edge handles are not clipped.
-                  <Svg
-                    pointerEvents="none"
-                    style={{ position: "absolute", left: -handlePadding, top: -handlePadding }}
-                    width={canvasSize.width + 2 * handlePadding}
-                    height={canvasSize.height + 2 * handlePadding}
-                    viewBox={`${view.x - handlePadding * pixel} ${view.y - handlePadding * pixel} ${view.width + 2 * handlePadding * pixel} ${view.height + 2 * handlePadding * pixel}`}
-                  >
-                    {tool === "crop" ? (
-                      // Covers the exported canvas, which keeps the saved crop as its viewBox.
-                      <>
-                        <SvgImage href={source} width={size.width} height={size.height} />
-                        <SvgXml xml={marksXml} width={size.width} height={size.height} />
-                        <Path
-                          d={`M0 0H${size.width}V${size.height}H0Z M${displayed.crop.x} ${displayed.crop.y}h${displayed.crop.width}v${displayed.crop.height}h${-displayed.crop.width}Z`}
-                          fillRule="evenodd"
-                          fill="#000000"
-                          fillOpacity={0.55}
-                        />
-                        <Rect
-                          {...displayed.crop}
-                          fill="none"
-                          stroke="#ffffff"
-                          strokeWidth={2 * pixel}
-                        />
-                        <ResizeHandles region={displayed.crop} size={handleSize * pixel} />
-                      </>
-                    ) : (
-                      <>
-                        <Rect
-                          {...bounds!}
-                          fill="none"
-                          stroke="#ffffff"
-                          strokeWidth={2 * pixel}
-                          strokeDasharray={`${6 * pixel}`}
-                        />
-                        {"region" in displayed.marks[selected]! && (
-                          <ResizeHandles region={bounds!} size={handleSize * pixel} />
-                        )}
-                      </>
+                {tool === "crop" && (
+                  // Covers the exported canvas, which keeps the saved crop as its viewBox. Kept apart
+                  // from the crop frame so dragging the frame does not redraw the photo.
+                  <Svg pointerEvents="none" {...overlay}>
+                    <SvgImage href={source} width={size.width} height={size.height} />
+                    {edits.marks.map((mark, index) => (
+                      <MarkSvg key={index} mark={mark} width={size.width} height={size.height} />
+                    ))}
+                  </Svg>
+                )}
+                {tool === "crop" && <LiveCrop ref={liveCrop} crop={edits.crop} pixel={pixel} />}
+                {tool !== "crop" && (
+                  <Svg pointerEvents="none" {...overlay}>
+                    <Defs>
+                      <ClipPath id="canvas">
+                        <Rect {...view} />
+                      </ClipPath>
+                    </Defs>
+                    <LiveMark
+                      ref={liveMark}
+                      width={size.width}
+                      height={size.height}
+                      textWidth={textWidth}
+                      pixel={pixel}
+                      selected={live >= 0}
+                    />
+                    {boundsMark && (
+                      <SelectionBounds
+                        mark={boundsMark}
+                        width={size.width}
+                        height={size.height}
+                        textWidth={textWidth}
+                        pixel={pixel}
+                      />
                     )}
                   </Svg>
                 )}
@@ -707,6 +1080,7 @@ export function ImageAnnotationEditor({
               importantForAccessibility={showColors ? "auto" : "no-hide-descendants"}
             >
               <ScrollView
+                scrollEnabled={!gestureActive}
                 horizontal
                 showsHorizontalScrollIndicator={false}
                 style={{ flexGrow: 0, maxWidth: "100%" }}
@@ -849,7 +1223,7 @@ export function ImageAnnotationEditor({
               {tool === "select"
                 ? "Drag text or shapes to move them"
                 : tool === "crop"
-                  ? "Drag the handles or the crop area to adjust it"
+                  ? "Drag or pinch to adjust. Double-tap a handle to reset"
                   : tool === "text"
                     ? "Tap the image to add text"
                     : tool === "erase"

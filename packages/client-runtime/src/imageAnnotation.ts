@@ -192,6 +192,12 @@ export function imageTextSize(width: number, height: number): number {
   return Math.max(18, Math.min(width, height) / 25);
 }
 
+/** Font every client renders text marks with, so measurements match the drawn glyphs. */
+export const imageTextFont = { family: "sans-serif", weight: "600" } as const;
+
+/** Advance width of `text` at `fontSize` in image units, measured by the client in `imageTextFont`. */
+export type ImageTextWidth = (text: string, fontSize: number) => number;
+
 /** Stroke width a mark renders with; marks saved without one use a size relative to the image. */
 export function imageMarkStrokeWidth(mark: ImageMark, width: number, height: number): number {
   return (
@@ -221,15 +227,17 @@ export function styleImageMark(
   return { ...edits, marks: edits.marks.map((entry, i) => (i === index ? next : entry)) };
 }
 
-export function imageMarkBounds(mark: ImageMark, width: number, height: number): ImageRegion {
+export function imageMarkBounds(
+  mark: ImageMark,
+  width: number,
+  height: number,
+  textWidth: ImageTextWidth,
+): ImageRegion {
   if ("region" in mark) return mark.region;
   if (mark.tool === "text") {
     const fontSize = imageTextSize(width, height);
-    return {
-      ...mark.point,
-      width: Array.from(mark.text).length * fontSize * 0.7,
-      height: fontSize * 1.2,
-    };
+    // Text renders from a hanging baseline, so the point is its top edge.
+    return { ...mark.point, width: textWidth(mark.text, fontSize), height: fontSize };
   }
   const xs = mark.points.map((point) => point.x);
   const ys = mark.points.map((point) => point.y);
@@ -256,9 +264,12 @@ export function imageMarkAtPoint(
   point: ImagePoint,
   width: number,
   height: number,
+  textWidth: ImageTextWidth,
   radius = 0,
+  excluded?: ReadonlySet<number>,
 ): number {
   for (let index = marks.length - 1; index >= 0; index--) {
+    if (excluded?.has(index)) continue;
     const mark = marks[index]!;
     if (mark.tool === "draw") {
       const distance = radius + imageMarkStrokeWidth(mark, width, height) / 2;
@@ -269,7 +280,7 @@ export function imageMarkAtPoint(
       )
         return index;
     } else {
-      const region = imageMarkBounds(mark, width, height);
+      const region = imageMarkBounds(mark, width, height, textWidth);
       if (
         point.x >= region.x - radius &&
         point.x <= region.x + region.width + radius &&
@@ -309,18 +320,30 @@ export function imageHandlePoint(region: ImageRegion, handle: ImageHandle): Imag
   };
 }
 
-/** Returns the resize handle of `region` within `radius` of `point`, if any. */
+/** Returns the resize handle of `region` nearest to `point` within `radius`, if any. */
 export function imageHandleAtPoint(
   region: ImageRegion,
   point: ImagePoint,
   radius: number,
 ): ImageHandle | undefined {
-  return imageHandles.find((handle) => {
+  let nearest: ImageHandle | undefined;
+  let nearestDistance = Infinity;
+  for (const handle of imageHandles) {
     const at = imageHandlePoint(region, handle);
-    return Math.abs(at.x - point.x) <= radius && Math.abs(at.y - point.y) <= radius;
-  });
+    const distance = Math.hypot(at.x - point.x, at.y - point.y);
+    if (
+      Math.abs(at.x - point.x) <= radius &&
+      Math.abs(at.y - point.y) <= radius &&
+      distance < nearestDistance
+    ) {
+      nearest = handle;
+      nearestDistance = distance;
+    }
+  }
+  return nearest;
 }
 
+/** Moves the dragged edges inside `bounds`, stopping them short of the opposite edges. */
 function resizeRegion(
   region: ImageRegion,
   handle: ImageHandle,
@@ -328,11 +351,17 @@ function resizeRegion(
   dy: number,
   bounds: ImageRegion,
 ): ImageRegion {
-  const left = region.x + (handle.includes("w") ? dx : 0);
-  const right = region.x + region.width + (handle.includes("e") ? dx : 0);
-  const top = region.y + (handle.includes("n") ? dy : 0);
-  const bottom = region.y + region.height + (handle.includes("s") ? dy : 0);
-  return imageSelection({ x: left, y: top }, { x: right, y: bottom }, bounds);
+  let left = region.x,
+    right = region.x + region.width,
+    top = region.y,
+    bottom = region.y + region.height;
+  if (handle.includes("w")) left = Math.min(right - 2, Math.max(bounds.x, Math.round(left + dx)));
+  if (handle.includes("e"))
+    right = Math.max(left + 2, Math.min(bounds.x + bounds.width, Math.round(right + dx)));
+  if (handle.includes("n")) top = Math.min(bottom - 2, Math.max(bounds.y, Math.round(top + dy)));
+  if (handle.includes("s"))
+    bottom = Math.max(top + 2, Math.min(bounds.y + bounds.height, Math.round(bottom + dy)));
+  return { x: left, y: top, width: right - left, height: bottom - top };
 }
 
 export interface ImageGesture {
@@ -346,7 +375,8 @@ export interface ImageGesture {
   width: number;
   height: number;
   handle?: ImageHandle | undefined;
-  eraser?: { point: ImagePoint; erased: Set<number> };
+  textWidth: ImageTextWidth;
+  eraser?: { point: ImagePoint; erased: Set<number>; edits: ImageEdits };
 }
 
 export function applyImageGesture(
@@ -362,8 +392,7 @@ export function applyImageGesture(
     const { crop } = before;
     if (dx === 0 && dy === 0) return before;
     if (handle) {
-      const resized = resizeRegion(crop, handle, dx, dy, { x: 0, y: 0, width, height });
-      return resized.width < 2 || resized.height < 2 ? before : { ...before, crop: resized };
+      return { ...before, crop: resizeRegion(crop, handle, dx, dy, { x: 0, y: 0, width, height }) };
     }
     const inside =
       gesture.start.x >= crop.x &&
@@ -396,7 +425,6 @@ export function applyImageGesture(
       const shifted = handle
         ? resizeRegion(mark.region, handle, dx, dy, before.crop)
         : { ...mark.region, x: mark.region.x + dx, y: mark.region.y + dy };
-      if (shifted.width < 2 || shifted.height < 2) return before;
       moved =
         mark.tool === "mosaic"
           ? grid
@@ -410,7 +438,11 @@ export function applyImageGesture(
     };
   }
   if (tool === "erase") {
-    const eraser = (gesture.eraser ??= { point: gesture.start, erased: new Set<number>() });
+    const eraser = (gesture.eraser ??= {
+      point: gesture.start,
+      erased: new Set<number>(),
+      edits: before,
+    });
     const previous = eraser.point;
     const { erased } = eraser;
     const steps = Math.max(
@@ -422,13 +454,23 @@ export function applyImageGesture(
         x: previous.x + ((end.x - previous.x) * step) / steps,
         y: previous.y + ((end.y - previous.y) * step) / steps,
       };
-      const index = imageMarkAtPoint(before.marks, at, width, height, strokeWidth / 2);
+      const index = imageMarkAtPoint(
+        before.marks,
+        at,
+        width,
+        height,
+        gesture.textWidth,
+        strokeWidth / 2,
+        erased,
+      );
       if (index >= 0) erased.add(index);
     }
     eraser.point = end;
-    return erased.size
-      ? { ...before, marks: before.marks.filter((_, index) => !erased.has(index)) }
-      : before;
+    // Returns the previous result until another mark is erased, so a client keeping it as state
+    // skips the render.
+    if (before.marks.length - eraser.edits.marks.length !== erased.size)
+      eraser.edits = { ...before, marks: before.marks.filter((_, index) => !erased.has(index)) };
+    return eraser.edits;
   }
   if (tool === "draw")
     return {
@@ -441,6 +483,136 @@ export function applyImageGesture(
       ? { ...before, marks: [...before.marks, mosaicMark(region, grid, width, height)] }
       : before;
   return { ...before, marks: [...before.marks, { tool, color, strokeWidth, region }] };
+}
+
+function sameRegion(a: ImageRegion, b: ImageRegion): boolean {
+  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+}
+
+/** `edits` with the crop reset to the whole image. */
+export function uncropImage(edits: ImageEdits, width: number, height: number): ImageEdits {
+  const crop = { x: 0, y: 0, width, height };
+  return sameRegion(edits.crop, crop) ? edits : { ...edits, crop };
+}
+
+function center(points: ReadonlyArray<ImagePoint>): ImagePoint {
+  return {
+    x: points.reduce((sum, point) => sum + point.x, 0) / points.length,
+    y: points.reduce((sum, point) => sum + point.y, 0) / points.length,
+  };
+}
+
+function spread(points: ReadonlyArray<ImagePoint>): number {
+  const [first, second] = points;
+  return first && second ? Math.hypot(second.x - first.x, second.y - first.y) : 0;
+}
+
+/** Moves `crop` with one or two touches going `from` → `to`. Two touches also scale it around their
+ * midpoint like zooming the photo: spreading them shrinks the crop, pinching them grows it. The crop
+ * keeps its aspect ratio and stays inside the image. */
+export function pinchImageCrop(
+  crop: ImageRegion,
+  from: ReadonlyArray<ImagePoint>,
+  to: ReadonlyArray<ImagePoint>,
+  width: number,
+  height: number,
+): ImageRegion {
+  const start = center(from);
+  const end = center(to);
+  // Fingers meeting grow the crop as far as it goes; a pinch that began with them together cannot scale.
+  const ratio = spread(from) ? spread(from) / spread(to) : 1;
+  const scale = Math.min(
+    width / crop.width,
+    height / crop.height,
+    Math.max(2 / crop.width, 2 / crop.height, ratio),
+  );
+  const cropWidth = Math.round(crop.width * scale);
+  const cropHeight = Math.round(crop.height * scale);
+  return {
+    x: Math.round(Math.max(0, Math.min(width - cropWidth, end.x + (crop.x - start.x) * scale))),
+    y: Math.round(Math.max(0, Math.min(height - cropHeight, end.y + (crop.y - start.y) * scale))),
+    width: cropWidth,
+    height: cropHeight,
+  };
+}
+
+/** The touches on the canvas during one gesture, keyed by touch or pointer id. The touch that started
+ * the gesture drives it and others are ignored, except that a crop takes a second touch to pinch.
+ * A touch joining or leaving a crop restarts it from the current crop, so the crop does not jump. */
+export class ImageGestureTouches {
+  /** Where the touch driving the gesture is. */
+  point: ImagePoint;
+  /** Whether the gesture is a tap so far: one touch that stayed within `slop` of its start. */
+  tap = true;
+  private crop: ImageRegion;
+  private readonly gesture: ImageGesture;
+  private readonly slop: number;
+  private readonly touches = new Map<number | string, ImagePoint>();
+  private pinch: { from: ImagePoint[]; crop: ImageRegion } | null = null;
+
+  constructor(gesture: ImageGesture, id: number | string, slop: number) {
+    this.gesture = gesture;
+    this.slop = slop;
+    this.point = gesture.start;
+    this.crop = gesture.before.crop;
+    this.touches.set(id, gesture.start);
+  }
+
+  has(id: number | string): boolean {
+    return this.touches.has(id);
+  }
+
+  /** Returns whether the gesture follows the new touch. */
+  down(id: number | string, at: ImagePoint): boolean {
+    if (this.gesture.tool !== "crop" || this.touches.size > 1 || this.touches.has(id)) return false;
+    // A tap shows the crop it started with, so the pinch starts from that one.
+    if (this.tap) this.crop = this.gesture.before.crop;
+    this.tap = false;
+    this.touches.set(id, at);
+    this.restart();
+    return true;
+  }
+
+  /** Returns false for a touch the gesture ignores. */
+  move(id: number | string, at: ImagePoint): boolean {
+    if (!this.touches.has(id)) return false;
+    this.touches.set(id, at);
+    if (this.pinch) {
+      const { gesture, pinch } = this;
+      this.crop = pinchImageCrop(
+        pinch.crop,
+        pinch.from,
+        [...this.touches.values()],
+        gesture.width,
+        gesture.height,
+      );
+      return true;
+    }
+    this.point = at;
+    if (Math.hypot(at.x - this.gesture.start.x, at.y - this.gesture.start.y) > this.slop)
+      this.tap = false;
+    if (this.gesture.tool === "crop") this.crop = applyImageGesture(this.gesture, at, null).crop;
+    return true;
+  }
+
+  /** Returns whether the gesture ended: its driving touch lifted or, for a crop, its last one. */
+  up(id: number | string, at: ImagePoint): boolean {
+    if (!this.move(id, at)) return false;
+    this.touches.delete(id);
+    if (this.touches.size) this.restart();
+    return !this.touches.size;
+  }
+
+  /** The edits so far. A crop moves only once it stops being a tap. */
+  edits(grid: MosaicGrid | null): ImageEdits {
+    const { before } = this.gesture;
+    if (this.gesture.tool !== "crop") return applyImageGesture(this.gesture, this.point, grid);
+    return this.tap || sameRegion(this.crop, before.crop) ? before : { ...before, crop: this.crop };
+  }
+
+  private restart() {
+    this.pinch = { from: [...this.touches.values()], crop: this.crop };
+  }
 }
 
 export function imageSelection(
@@ -463,8 +635,8 @@ function xml(value: string): string {
   );
 }
 
-/** Curves through segment midpoints so freehand strokes render without corners. */
-function smoothPath(points: ReadonlyArray<ImagePoint>): string {
+/** Path data for a freehand stroke, curving through segment midpoints so it renders without corners. */
+export function imageDrawPath(points: ReadonlyArray<ImagePoint>): string {
   const [first, ...rest] = points;
   if (!first) return "";
   const last = rest.at(-1) ?? first;
@@ -492,9 +664,9 @@ export function imageMarkSvg(mark: ImageMark, imageWidth: number, imageHeight: n
     case "circle":
       return `<ellipse cx="${mark.region.x + mark.region.width / 2}" cy="${mark.region.y + mark.region.height / 2}" rx="${mark.region.width / 2}" ry="${mark.region.height / 2}" ${stroke}/>`;
     case "draw":
-      return `<path d="${smoothPath(mark.points)}" ${stroke}/>`;
+      return `<path d="${imageDrawPath(mark.points)}" ${stroke}/>`;
     case "text":
-      return `<text x="${mark.point.x}" y="${mark.point.y}" dominant-baseline="hanging" font-family="sans-serif" font-size="${imageTextSize(imageWidth, imageHeight)}" font-weight="600" fill="${xml(mark.color)}">${xml(mark.text)}</text>`;
+      return `<text x="${mark.point.x}" y="${mark.point.y}" dominant-baseline="hanging" alignment-baseline="hanging" font-family="${imageTextFont.family}" font-size="${imageTextSize(imageWidth, imageHeight)}" font-weight="${imageTextFont.weight}" fill="${xml(mark.color)}">${xml(mark.text)}</text>`;
   }
 }
 
